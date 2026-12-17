@@ -28,9 +28,14 @@ Requirements: Windows 10/11 x64 · Rust `1.100.0` (pinned in `rust-toolchain.tom
 ```bash
 cargo run
 cargo build --release                  # produces target/release/Zwico.exe
+cargo build-installer                  # release build + NSIS installer (target/installer/Zwico_<version>_x64-setup.exe)
 cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
+
+## Installer
+
+`cargo build-installer` builds the release exe and packages it with NSIS (`installer/zwico.nsi`, requires `makensis`). The installer is per-user (`%LOCALAPPDATA%\Programs\Zwico`, no admin rights), creates Start Menu / Desktop shortcuts, registers an uninstaller, updates an existing autostart entry to the new path, and can upgrade over the old Tauri version (≤ v0.0.4), cleaning its old program folder and WebView data while keeping `%APPDATA%\dev.qoder.rsicon` user settings.
 
 ## Project layout
 
@@ -45,7 +50,9 @@ src/crates/
   logic    pure core: registry, channel detection, association listing, icon writer, renderer, refresh, app registration, undo, presets, SVG→ICO, autostart
   i18n     dictionaries, language detection, t()/tf()/t_encoded()
   paths    app data dirs, config/undo/cache paths, default icon dir, version
-src/assets/  embedded icon/logo/i18n assets
+installer/zwico.nsi   per-user NSIS installer script
+xtask/                build helper: release build + staging + makensis (cargo build-installer)
+src/assets/           embedded icon/logo/i18n assets
 ```
 
 ## Data locations

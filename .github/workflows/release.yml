@@ -1,6 +1,6 @@
 name: Release
 
-# 推 v* 标签触发：校验版本 → 测试 + clippy → 构建 release exe → 发布 GitHub Release。
+# 推 v* 标签触发：校验版本 → 测试 + clippy → release 构建 + NSIS 安装包 → 发布 GitHub Release。
 # 版本号唯一来源是根 Cargo.toml 的 [workspace.package].version，tag 必须与之对应：
 #   1. 更新 .github/workflows/CHANGELOG.md（把「未发布」改成 `## vX.Y.Z` 段落）
 #   2. 改根 Cargo.toml 的 version 为 X.Y.Z（构建时同步 Cargo.lock）
@@ -46,6 +46,13 @@ jobs:
         with:
           workspaces: .
 
+      - name: Ensure NSIS
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y --no-progress
+          }
+
       # 版本校验：tag（如 v0.0.5）必须等于 workspace 版本（zwico 包的 version）
       - name: Check tag matches version
         shell: pwsh
@@ -67,21 +74,28 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Build release
-        run: cargo build --release --locked
+      # cargo build-installer：xtask 先 cargo build --release --locked，再调用 makensis 生成
+      # target/installer/Zwico_<version>_x64-setup.exe（每用户 NSIS 安装包，无需管理员）
+      - name: Build installer
+        run: cargo build-installer
 
-      # 产物统一命名并生成 sha256；gh release upload 用文件名作为附件名
+      # 产物统一命名并生成 SHA256SUMS；gh release upload 用文件名作为附件名
       - name: Stage artifacts
         shell: pwsh
         run: |
-          $src = "target/release/Zwico.exe"
-          if (-not (Test-Path $src)) { throw "缺少构建产物：$src" }
-          $name = "Zwico-v$env:VERSION.exe"
-          $exe = Join-Path "target/release" $name
-          Copy-Item $src $exe -Force
-          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name" | Out-File -FilePath "$exe.sha256" -Encoding ascii
-          Get-ChildItem "target/release/Zwico-v$env:VERSION.*" | Format-Table Name, Length
+          $version = $env:VERSION
+          $setup = "target/installer/Zwico_${version}_x64-setup.exe"
+          if (-not (Test-Path $setup)) { throw "缺少安装包：$setup" }
+          $portable = "target/release/Zwico-v$version.exe"
+          if (-not (Test-Path "target/release/Zwico.exe")) { throw "缺少构建产物：target/release/Zwico.exe" }
+          Copy-Item "target/release/Zwico.exe" $portable -Force
+          $lines = @()
+          foreach ($f in @($setup, $portable)) {
+            $hash = (Get-FileHash $f -Algorithm SHA256).Hash.ToLower()
+            $lines += "$hash  $(Split-Path -Leaf $f)"
+          }
+          $lines | Out-File -FilePath "target/release/SHA256SUMS.txt" -Encoding ascii
+          Get-ChildItem $setup, $portable, "target/release/SHA256SUMS.txt" | Format-Table Name, Length
 
       # 更新说明取 .github/workflows/CHANGELOG.md 的版本段落（优先精确版本，其次「未发布」）
       - name: Extract release notes
@@ -98,8 +112,9 @@ jobs:
         run: |
           $tag = $env:GITHUB_REF_NAME
           $assets = @(
-            "target/release/Zwico-v$env:VERSION.exe",
-            "target/release/Zwico-v$env:VERSION.exe.sha256"
+            "target/installer/Zwico_$($env:VERSION)_x64-setup.exe",
+            "target/release/Zwico-v$($env:VERSION).exe",
+            "target/release/SHA256SUMS.txt"
           )
           foreach ($f in $assets) {
             if (-not (Test-Path $f)) { throw "缺少发布产物：$f" }

@@ -9,13 +9,15 @@
 
 ```text
 Zwico/
-├── Cargo.toml / Cargo.lock        workspace（members = src/crates/*，default = zwico）
+├── Cargo.toml / Cargo.lock        workspace（members = src/crates/* + xtask，default = zwico）
 ├── rust-toolchain.toml            固定 Rust 1.100.0
-├── .cargo/config.toml             MSVC 静态 CRT（单 exe 分发）
+├── .cargo/config.toml             MSVC 静态 CRT（单 exe 分发）；别名 build-installer
 ├── .github/workflows/
-│   ├── release.yml                tag v* → 版本校验 → 测试 + clippy → release 构建 → GitHub Release
+│   ├── release.yml                tag v* → 版本校验 → 测试 + clippy → 构建 NSIS 安装包 → GitHub Release
 │   └── CHANGELOG.md               更新日志（发布流水线按 `## vX.Y.Z` 提取 Release 说明）
 ├── scripts/changelog-notes.mjs    CHANGELOG 段落提取（纯函数 + 读取封装）
+├── installer/zwico.nsi            每用户 NSIS 安装脚本（UTF-8 BOM；语言自动 / 覆盖安装清理 / 卸载保留配置）
+├── xtask/src/main.rs              打包助手 package()：release 构建 → 暂存 → makensis（cargo build-installer）
 ├── README.md / README.en.md / AGENTS.md / DESIGN.md / PROJECT_MAP.md
 ├── app-icon.png                   图标源图（占位）
 ├── icon/                          本机演示用图标目录（gitignore）
@@ -252,13 +254,13 @@ SVG    ActionsCard「SVG 转 ICO」→ set_svg_ico_open(true) → 对话框
 
 **workspace crates**：gpui / gpui_platform（`sonorahq/gpui` fork `469cee3`，git 依赖）· anyhow 1 · serde 1 / serde_json 1 · futures 0.3 · unicode-segmentation 1 · raw-window-handle 0.6 · image 0.25（png）· resvg 0.49 · tray-icon 0.26 · rfd 0.15 · windows-registry 0.2 · windows-result 0.2 · windows 0.58（Shell / WindowsAndMessaging / Gdi / Foundation / Threading）· windows-sys 0.61（Foundation / Globalization / Security / SystemInformation / Threading / Time / UI_Shell / UI_WindowsAndMessaging）· winresource 0.1（build）
 
-**工具链**：rust-toolchain.toml 固定 `1.100.0`；`.cargo/config.toml` MSVC `+crt-static`。
+**工具链**：rust-toolchain.toml 固定 `1.100.0`；`.cargo/config.toml` MSVC `+crt-static` 与别名 `build-installer`（`cargo run -p xtask --release -- package`）；打包需本机或 CI 的 `makensis`（NSIS 3.x，`xtask::find_makensis` 查 PATH / scoop / Program Files）。
 
 ---
 
 ## 6. 已知不一致 / 限制（详见 DESIGN §5）
 
-1. 无安装包（只产单 exe，CI 直接上传到 Release）。
+1. 安装包为每用户 NSIS（`%LOCALAPPDATA%\Programs\Zwico`，`RequestExecutionLevel user`，无代码签名）；卸载保留 `%APPDATA%\dev.qoder.rsicon`；便携版 `Zwico-vX.Y.Z.exe` 照常提供。
 2. 版本号唯一来源：根 `Cargo.toml` 的 `[workspace.package].version`。
 3. 工具提示贴指针显示（非元素居中）；自绘滚动条不响应拖拽；托盘菜单硬编码中文；标题栏无最大化按钮（窗口不支持最大化，双击标题栏不会最大化）。
 4. exe 图标为 `src/assets/windows/zwico.ico`（占位图来源 `app-icon.png`）。

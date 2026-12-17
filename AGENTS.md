@@ -9,6 +9,8 @@
 `Zwico`：Zed 文件关联图标管理工具，Windows 专用。技术栈：Rust 1.100（edition 2024）+ GPUI（`sonorahq/gpui` fork，提交固定在根 `Cargo.toml` 的 `[workspace.dependencies]`）。Cargo workspace，目录结构对齐 WispMusic：
 
 ```text
+installer/   NSIS 安装脚本（zwico.nsi）：每用户安装、语言自动、覆盖安装清理旧 Tauri、卸载保留配置
+xtask/       打包助手：cargo build-installer = release 构建 → 暂存 → makensis
 src/crates/
   zwico   二进制：入口 / 快捷键绑定 / 托盘 / 单实例 / 资源源
   views   GPUI 视图：titlebar / sidebar / content(卡片) / settings / log_panel / dialogs / overlays / root
@@ -30,11 +32,12 @@ src/assets/   内嵌资源（icons/*.svg、i18n/*.json、windows/zwico.ico、tra
 cargo run                                # 开发运行
 cargo build                              # 调试构建（target/debug/Zwico.exe）
 cargo build --release                    # 发布构建（体积优先 + 静态 CRT，单 exe）
+cargo build-installer                    # release 构建 + NSIS 安装包（target/installer/Zwico_<版本>_x64-setup.exe，需 makensis）
 cargo test --workspace                   # 单元测试（logic 53 / state 4 / i18n 2）
 cargo clippy --workspace --all-targets   # 静态检查（保持零告警）
 ```
 
-**发布流程**（`.github/workflows/release.yml` 按 tag 触发）：把 `.github/workflows/CHANGELOG.md` 的「未发布」改成 `## vX.Y.Z` 段落 → 改根 `Cargo.toml` 的 `[workspace.package].version`（构建同步 `Cargo.lock`）→ 提交后打同名 tag `git tag vX.Y.Z && git push origin vX.Y.Z`。CI 会校验 tag 与 `cargo metadata` 的 zwico 版本一致（不一致直接失败），再跑测试与 clippy，构建并上传 `Zwico-vX.Y.Z.exe` + `.sha256`；tag 重推幂等。不要手动改 Release 附件，改 tag/重推即可。
+**发布流程**（`.github/workflows/release.yml` 按 tag 触发）：把 `.github/workflows/CHANGELOG.md` 的「未发布」改成 `## vX.Y.Z` 段落 → 改根 `Cargo.toml` 的 `[workspace.package].version`（构建同步 `Cargo.lock`）→ 提交后打同名 tag `git tag vX.Y.Z && git push origin vX.Y.Z`。CI 会校验 tag 与 `cargo metadata` 的 zwico 版本一致（不一致直接失败），再跑 `cargo test --workspace --locked` 与 clippy `-D warnings`，安装 NSIS 后 `cargo build-installer` 生成 `Zwico_X.Y.Z_x64-setup.exe`，并上传安装包、便携版 `Zwico-vX.Y.Z.exe` 与 `SHA256SUMS.txt`；更新说明从 CHANGELOG 对应版本段落提取；tag 重推幂等。不要手动改 Release 附件，改 tag/重推即可。
 
 界面自查：`cargo run` 后人工点验（无法在无头环境验证）。临时截图脚本曾放在仓库外，不入库。
 单元测试中的 `iconrender` / `association` / `zed` 用例会读取本机注册表或系统图标（存在则验证、不存在不失败），不要在测试里执行**写操作**。
@@ -46,7 +49,8 @@ cargo clippy --workspace --all-targets   # 静态检查（保持零告警）
 1. **文件关联只写 `HKCU\Software\Classes`**。禁 HKLM / HKCR / 提权（不要加 manifest、不要 `requestedExecutionLevel`）。已批准的其他 HKCU 写入点仅限：
    - `Software\Microsoft\Windows\CurrentVersion\Run`（开机自启动，`logic/src/autostart.rs`）；
    - `Software\RegisteredApplications` 与 `Software\ZedG\Capabilities`（应用注册，`logic/src/register.rs`，仅 ZedG 通道、用户显式触发）；
-   - `%APPDATA%\dev.qoder.rsicon\` 下的 `config.json` / `undo.json` / `generated-icons\`（`paths`）。
+   - `%APPDATA%\dev.qoder.rsicon\` 下的 `config.json` / `undo.json` / `generated-icons\`（`paths`）；
+   - 安装 / 卸载脚本（`installer/zwico.nsi`）写 `HKCU\...\Uninstall\Zwico`、`Run` 的 `Zwico` 值、开始菜单 / 桌面快捷方式，程序文件装到 `$LOCALAPPDATA\Programs\Zwico`（`RequestExecutionLevel user`，无管理员）。
 2. **绝不写 `FileExts\<扩展名>\UserChoice`**（只读，`logic/src/association.rs::read_user_choice`）。Windows 对该键有完整性保护，写了要么失败要么破坏用户的默认应用设置。
 3. **注册表路径一律相对路径**：`Software\Classes` 前缀的拼接只发生在 `logic/src/registry.rs::full_path`；已批准的例外：`zed.rs`（卸载表 `UNINSTALL_KEY`）、`association.rs`（`FileExts`）、`registry.rs` 的 HKCU 根相对函数（`set_named_value` 等，供 autostart / 应用注册使用）。新增例外要记入 DESIGN.md。
 4. **耗时/阻塞操作必须在后台执行器里跑**：所有注册表 / 文件系统 / 原生对话框 / 批量写入经 `state/src/ops_impl.rs` 用 `cx.background_spawn(...)` 调度；禁止在 GPUI 主线程同步执行。视图层（`views`）不得直接调用 `logic` 的写操作或对话框，只能通过 `Entity<AppState>` 的动作方法。
@@ -107,6 +111,7 @@ cargo clippy --workspace --all-targets   # 静态检查（保持零告警）
 | 新增可撤销写操作 | 参考 `ops::apply_icons`：写前 `undo::capture` → 写 → `undo::save`（新写入路径要自己接上） |
 | 新增文案 | `src/assets/i18n/zh.json` + `en.json` 同时加；日志 key 以 `back.` 开头 |
 | exe 图标 / 版本资源 | `src/assets/windows/zwico.ico` + `src/crates/zwico/build.rs`；换图后同步 `app-icon.png` |
+| 安装包 / 打包 | `xtask/src/main.rs`（`package`：release 构建 → 暂存 → `makensis`）+ `installer/zwico.nsi`（NSIS MUI2，脚本需 UTF-8 BOM）；改完跑 `cargo build-installer` 并真机装 / 卸验证；CI 产物名 `Zwico_<版本>_x64-setup.exe` |
 | 新增依赖 | 根 `Cargo.toml` 的 `[workspace.dependencies]` + 成员 crate `xxx.workspace = true`；**先问** |
 
 ---
@@ -134,7 +139,7 @@ cargo clippy --workspace --all-targets   # 静态检查（保持零告警）
 
 | 现象 | 说明 |
 |---|---|
-| 无安装包 | 只产出 `Zwico.exe`（旧的 NSIS / Tauri 打包已移除）；`release.yml` 直接上传 exe 到 GitHub Release |
+| 安装包 | 交付每用户 NSIS 安装包（`%LOCALAPPDATA%\Programs\Zwico`，无管理员、无代码签名）+ 单文件便携版；卸载保留 `%APPDATA%\dev.qoder.rsicon` 用户数据；`release.yml` 上传安装包、便携版与 `SHA256SUMS.txt` |
 | 版本号唯一来源 | 根 `Cargo.toml` 的 `[workspace.package].version`（UI 读 `paths::version()`，即 `CARGO_PKG_VERSION`）；升级只需改这一处并同步 `Cargo.lock` |
 | exe 图标 | `src/assets/windows/zwico.ico`（由 `app-icon.png` 生成）；换图后需重新导出 ico |
 | 托盘菜单文案 | 硬编码中文（系统级 UI，不随界面语言切换），沿用旧决定（DESIGN D39） |

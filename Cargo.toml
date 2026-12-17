@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["src/crates/*"]
+members = ["src/crates/*", "xtask"]
 default-members = ["src/crates/zwico"]
 
 [workspace.package]

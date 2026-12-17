@@ -1,2 +1,6 @@
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+[alias]
+# 一步构建 release 并打 NSIS 安装包（产出 target/installer/Zwico_<版本>_x64-setup.exe）
+build-installer = "run -p xtask --release -- package"

@@ -28,18 +28,23 @@ Windows 上安装 Zed 后，由 Zed 打开的各类型文件在资源管理器�
 ```bash
 cargo run                              # 开发运行
 cargo build --release                  # 产出 target/release/Zwico.exe（静态 CRT，单文件）
+cargo build-installer                  # release 构建 + NSIS 安装包（target/installer/Zwico_<版本>_x64-setup.exe）
 cargo test --workspace                 # 单元测试（logic / state / i18n）
 cargo clippy --workspace --all-targets # 静态检查
 ```
 
-发布：更新 `.github/workflows/CHANGELOG.md` 并改根 `Cargo.toml` 的版本号，提交后推送同名 tag（`vX.Y.Z`），CI 会自动校验、测试、构建并发布 Release（`Zwico-vX.Y.Z.exe` + `.sha256`）。
+发布：更新 `.github/workflows/CHANGELOG.md` 并改根 `Cargo.toml` 的版本号，提交后推送同名 tag（`vX.Y.Z`），CI 会自动校验、测试、构建 NSIS 安装包并发布 Release（`Zwico_X.Y.Z_x64-setup.exe`、便携版 `Zwico-vX.Y.Z.exe` 与 `SHA256SUMS.txt`）。本地可用 `cargo build-installer` 产出安装包（需要 `makensis`，`scoop install nsis` / `choco install nsis`）。
 
 ## 项目结构
 
 Cargo workspace，结构与 WispMusic 一致：
 
 ```text
-Cargo.toml                     workspace（members = src/crates/*）
+Cargo.toml                     workspace（members = src/crates/* + xtask）
+rust-toolchain.toml            固定 Rust 1.100.0
+.cargo/config.toml             MSVC 静态 CRT；别名 build-installer
+installer/zwico.nsi            每用户 NSIS 安装包脚本（语言自动、覆盖安装清理、卸载保留配置）
+xtask/                         打包工具：release 构建 → 暂存 → makensis（cargo build-installer）
 src/assets/
   windows/zwico.ico            exe 图标 / 版本资源（build.rs 嵌入）
   tray.png                     托盘图标

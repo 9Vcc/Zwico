@@ -104,7 +104,7 @@ release 隐藏控制台（`windows_subsystem`）；逻辑模块保留带前缀 `
 
 ### D13 · 体积与运行时的取舍（GPUI 版）
 
-无 WebView2 依赖；GPUI/DirectX 11 直接编译进 exe；`.cargo/config.toml` 用 `+crt-static` 静态链接 CRT（单 exe 可分发）；release profile 体积优先（`opt-level="s"` + lto + strip + codegen-units=1）。debug 构建较慢（GPUI 未优化），日常可用 `cargo run`。
+无 WebView2 依赖；GPUI/DirectX 11 直接编译进 exe；`.cargo/config.toml` 用 `+crt-static` 静态链接 CRT（单 exe 可分发，便携版仍提供）；release profile 体积优先（`opt-level="s"` + lto + strip + codegen-units=1）。debug 构建较慢（GPUI 未优化），日常可用 `cargo run`。
 
 ### D14 · 视觉规范（egui 版定的，逐版沿用，GPUI 版像素级实现）
 
@@ -239,14 +239,15 @@ Tauri 版相对 egui 版分叉（批量汇报、缓存枚举等）。GPUI 版以
 
 ### D43 · 版本号单一数据源与覆盖安装保护
 
-- **版本号**：唯一来源 = 根 `Cargo.toml` 的 `[workspace.package].version`；`paths::version()` 返回 `env!("CARGO_PKG_VERSION")`，标题栏/设置页/关于页直接用；`build.rs` 把版本写入 exe 的 VERSIONINFO（`winresource`）。发布流程 = 更新 `.github/workflows/CHANGELOG.md` 的 `## vX.Y.Z` 段落 + 改 workspace version → 提交 → 打同名 tag `vX.Y.Z`。`release.yml` 先校验 tag 与 `cargo metadata` 的 zwico 版本一致，再跑 `cargo test --workspace --locked` 与 `cargo clippy --workspace --all-targets --locked -- -D warnings`，构建 release 后产出 `Zwico-vX.Y.Z.exe` 与 `.sha256`，从 CHANGELOG 提取说明并用 `gh release` 幂等发布（tag 重推时更新说明、覆盖附件）。
-- **覆盖安装保护**：旧的 NSIS 钩子随 Tauri 打包移除；单 exe 发布不再有安装器占用问题（若将来恢复安装包，仍需保留"复制文件前强制结束运行中实例"的钩子）。
+- **版本号**：唯一来源 = 根 `Cargo.toml` 的 `[workspace.package].version`；`paths::version()` 返回 `env!("CARGO_PKG_VERSION")`，标题栏/设置页/关于页直接用；`build.rs` 把版本写入 exe 的 VERSIONINFO（`winresource`）。发布流程 = 更新 `.github/workflows/CHANGELOG.md` 的 `## vX.Y.Z` 段落 + 改 workspace version → 提交 → 打同名 tag `vX.Y.Z`。`release.yml` 先校验 tag 与 `cargo metadata` 的 zwico 版本一致，再跑 `cargo test --workspace --locked` 与 `cargo clippy --workspace --all-targets --locked -- -D warnings`，安装 NSIS 后 `cargo build-installer`（`xtask`：`cargo build --release --locked` → 暂存 → `makensis installer/zwico.nsi`）产出 `Zwico_X.Y.Z_x64-setup.exe`，并另存便携版 `Zwico-vX.Y.Z.exe` 与 `SHA256SUMS.txt`；从 CHANGELOG 提取说明并用 `gh release` 幂等发布（tag 重推时更新说明、覆盖附件）。
+- **NSIS 每用户安装包（`installer/zwico.nsi`）**：`RequestExecutionLevel user` 装到 `$LOCALAPPDATA\Programs\Zwico`，无需管理员、不弹 UAC；界面语言按 `GetUserDefaultUILanguage` 自动选中/英；创建开始菜单文件夹（程序 + 卸载）与桌面快捷方式；写 `HKCU\...\Uninstall\Zwico` 登记（DisplayName/DisplayVersion/Publisher/DisplayIcon/InstallLocation/URLInfoAbout/UninstallString/QuietUninstallString/NoModify/NoRepair/EstimatedSize）并保留 `InstallDirRegKey` 记忆安装路径。
+- **覆盖安装保护**：应用关窗即隐藏到托盘常驻，安装 / 卸载前用 `taskkill /F /T` 结束运行中的 `Zwico.exe` / `zed-file-assoc-gui.exe` 再覆盖文件。安装时可从旧版 Tauri（≤ v0.0.4）升级：清理 `$LOCALAPPDATA\Zwico`（或旧卸载登记里的自定义目录，仅当确实含旧 exe 且不是本次安装目录）、旧卸载键 `...\Uninstall\dev.qoder.rsicon`、旧 WebView 数据 `$LOCALAPPDATA\dev.qoder.rsicon` 与旧开始菜单快捷方式；保留 `%APPDATA%\dev.qoder.rsicon` 配置。若 `Run\Zwico` 已存在则改写为新路径。静默安装 / 卸载（`/S`）不弹提示框；卸载删除程序目录、快捷方式、卸载登记与 Run 值，但保留 `%APPDATA%\dev.qoder.rsicon`（仅非静默时提示用户）。
 
 ### D44 · GPUI 迁移与 workspace 结构（对齐 WispMusic）
 
 2026-12 将前端从 React/Tauri 整体替换为 GPUI 原生界面，**像素级对齐**旧版设计系统，并重组为与 WispMusic 一致的 workspace：
 
-- 根 `Cargo.toml`（`members = ["src/crates/*"]`、`default-members = ["src/crates/zwico"]`、workspace 依赖统一版本；GPUI 用同一个 `sonorahq/gpui` fork 提交）；`rust-toolchain.toml` 固定 1.100.0；`.cargo/config.toml` 静态 CRT。
+- 根 `Cargo.toml`（`members = ["src/crates/*", "xtask"]`、`default-members = ["src/crates/zwico"]`、workspace 依赖统一版本；GPUI 用同一个 `sonorahq/gpui` fork 提交）；`rust-toolchain.toml` 固定 1.100.0；`.cargo/config.toml` 静态 CRT + `build-installer` 别名；`xtask/` 负责 release 构建与 NSIS 打包（对齐 WispMusic）。
 - crates 分层：`zwico`（二进制：入口/快捷键/托盘/单实例/AssetSource）→ `views`（GPUI 视图）→ `state`（`AppState`）→ `logic`（纯逻辑）+ `paths` + `i18n`；`ui` 仅依赖 gpui/serde/image/anyhow。
 - 资源集中 `src/assets/`：`icons/*.svg`（26 个内联图标转文件，`ui::icons::Assets` 实现 `AssetSource`）、`i18n/*.json`、`windows/zwico.ico`（winresource）、`tray.png`、`logo*.svg`。
 - **配置存储从 `localStorage` 改为 `%APPDATA%\dev.qoder.rsicon\config.json`**（旧 WebView 配置不自动迁移；`about.storage` 文案同步更新为 config.json）。读写为原子写（临时文件 + rename）；读取时按视口夹紧面板尺寸；拖动条中间值不落盘，松手/双击复位才写。
@@ -302,7 +303,7 @@ Tauri 版相对 egui 版分叉（批量汇报、缓存枚举等）。GPUI 版以
 
 | 限制 | 影响 | 位置 |
 |---|---|---|
-| 无安装包 | 只产 `Zwico.exe`；`release.yml` 直接上传 exe | CI |
+| 安装包未签名 | NSIS 每用户安装包无代码签名，SmartScreen 可能提示未知发布者 | `installer/zwico.nsi` |
 | 工具提示位置 | GPUI 内置 tooltip 贴指针显示并自动翻转，不是旧版"相对元素居中在上方" | `ui/tooltip.rs` |
 | 滚动条不可拖拽 | 自绘滚动条仅显示位置（滚轮/触控板可用）；旧 HTML 可拖 | `ui/scrollbar.rs` |
 | 托盘菜单硬编码中文 | 不随界面语言切换 | `zwico/tray.rs` |
@@ -318,7 +319,7 @@ Tauri 版相对 egui 版分叉（批量汇报、缓存枚举等）。GPUI 版以
 
 ## 6. 待决问题
 
-1. 是否恢复安装包（NSIS / cargo-packager）与代码签名；恢复时需带回"覆盖安装前结束运行中实例"钩子（D43）。
+1. 是否引入代码签名（NSIS 安装包与便携版 exe 目前均未签名，SmartScreen 会提示未知发布者）；安装包形态（NSIS 每用户安装 + 便携版）已恢复，见 D43。
 2. 自绘 tooltip 是否改为"相对元素居中 + 上下翻转"以完全对齐旧版位置（当前用 GPUI 内置机制）。
 3. 自绘滚动条是否支持拖拽滑块与悬停变亮（`text_weak`）。
 4. 托盘菜单与 `prog_id_description` 是否跟随界面语言（需要跨层同步 i18n 到系统级 UI）。
