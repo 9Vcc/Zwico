@@ -1,8 +1,8 @@
 # DESIGN.md — 设计说明与决策记录
 
-对象：`rsicon-tauri`（Zed 文件关联图标管理工具，Tauri 版）。本文记录**为什么这样设计**。
-代码位置引用格式 `文件:行号`——行号会漂移，改动后按 AGENTS.md §6 复核。
-背景：本仓库由 egui 版（`E:\1Qoder\RsIcon`）迁移而来，五个纯逻辑模块逐字节复用，决策 D1–D5、D9–D10、D14–D15 沿用并重锚定，D6、D11、D16、D17 为 Tauri 版新增/改写。
+对象：`Zwico`（Zed 文件关联图标管理工具，GPUI 原生版）。本文记录**为什么这样设计**。
+
+沿革：egui 版 → Tauri 2 + React 版（2026-10，D1–D43）→ **GPUI 原生版**（2026-12，D44–D48）。D1–D43 仍记录有效约束，涉及实现载体的部分已随 GPUI 迁移重写；D44 起记录本次迁移与后端优化。旧 React/Tauri 代码已从仓库移除（git 历史可查）。
 
 ---
 
@@ -12,7 +12,7 @@
 
 - 让 Zed 在 Windows 上注册的文件关联不再一律显示通用图标，而是按扩展名区分。
 - 全程只改当前用户配置（HKCU），普通权限双击即用。
-- UI 用 Web 前端（React + CSS 变量），样式调整成本低——这是从 egui 版迁移的直接动因。
+- 原生 Rust + GPUI 界面（无 WebView），样式与旧 React 版**像素级对齐**（同一设计系统）。
 
 **非目标**
 
@@ -25,23 +25,23 @@
 
 | 约束 | 出处 | 后果 |
 |---|---|---|
-| 只写 `HKCU\Software\Classes` | `registry.rs:23` 统一拼接前缀 | 无需 UAC；换用户/换机器需重设 |
-| `UserChoice` 只能读不能写 | `association.rs:107` 只用 open+get_string | 归属"以实际生效者为准"，工具不越权改写 |
-| ProgID 形态不唯一 | 安装器 / `Applications\` / 系统命名（`md_auto_file`） | 枚举必须多源合并，见 D2 |
-| Explorer 有图标缓存 | `refresh.rs:38` 删 `IconCache.db` + `thumbcache_*.db` | 光写注册表看不到变化，需三档刷新（D9） |
-| 注册表/耗时操作不能在主线程 | `lib.rs` 命令全部 async + `spawn_blocking` | 同步命令跑在 Tauri 主线程会冻结窗口 |
-| 前端系统能力要显式授权 | `capabilities/default.json` | 新增 dialog/clipboard 类调用必须加权限，否则运行时被拒 |
-| dist 在编译期嵌入 exe | `tauri.conf.json:10` | 改前端后必须重新 `pnpm tauri build`，dev 模式不受影响 |
+| 文件关联只写 `HKCU\Software\Classes` | `logic/registry.rs::full_path` | 无需 UAC；换用户/换机器需重设 |
+| `UserChoice` 只能读不能写 | `logic/association.rs::read_user_choice` | 归属"以实际生效者为准"，工具不越权改写 |
+| 其他已批准 HKCU 写入点 | `Run`（自启动）、`RegisteredApplications` / `Software\ZedG`（应用注册） | 均只能用户显式触发 |
+| ProgID 形态不唯一 | 安装器 / `Applications\` / 系统命名（`md_auto_file`） | 枚举必须多源合并（D2） |
+| Explorer 有图标缓存 | `logic/refresh.rs` 删 `IconCache.db` + `thumbcache_*.db` | 光写注册表看不到变化，需三档刷新（D9） |
+| GPUI 主线程只做 UI | 所有注册表/文件系统/对话框经 `cx.background_spawn` | 主线程阻塞会冻结窗口 |
+| 关闭 = 隐藏到托盘 | `state/window.rs::hide_to_tray` + `zwico/tray.rs` | 进程常驻；退出只能经托盘菜单 |
 
 ---
 
-## 3. 机制基线（本设计依赖的事实）
+## 3. 机制基线
 
-图标查找链：`HKCU\Software\Classes\<扩展名>` 默认值 → ProgID → `<ProgID>\DefaultIcon` 默认值。
-`DefaultIcon` 语法 `<图标文件>[,索引]`：`imageres.dll,-102`（负数=资源 ID）、`"C:\path\zed.exe",0`（含空格必须加引号，`icon.rs:177` 统一处理）。
-删除 `<ProgID>\DefaultIcon` 子键即回到"Explorer 自行猜图标"，这就是"恢复默认"的实现（`icon.rs:113`），因此**不需要备份原值**。
-
-Tauri 侧基线：窗口是 WebView2（Win11 自带运行时）；关闭窗口 = 进程退出，任务进行中退出会留下半套注册表状态 → 必须拦截（D8）；前端没有直接注册表访问，一切经 `invoke`。
+- 图标查找链：`HKCU\Software\Classes\<扩展名>` 默认值 → ProgID → `<ProgID>\DefaultIcon` 默认值。
+- `DefaultIcon` 语法 `<图标文件>[,索引]`：`imageres.dll,-102`（负数=资源 ID）、`"C:\path\zed.exe",0`（含空格必须加引号）。
+- 删除 `<ProgID>\DefaultIcon` 子键即回到"Explorer 自行猜图标"，这就是"恢复默认"的实现，因此**不需要备份原值**。
+- GPUI fork（`sonorahq/gpui` `469cee3`）：Windows 后端为 DirectX 11；无边框窗口用 `TitlebarOptions.appears_transparent` + 自绘标题栏；`window_control_area(Drag)` 返回 `HTCAPTION`，由系统处理拖动与双击最大化；`QuitMode::Explicit` 让关闭最后一个窗口不自动退出；`RenderImage` 纹理原生按 BGRA 组织。
+- 托盘用 `tray-icon`（右键原生菜单、左键事件），自启动直接读写 `HKCU\...\Run`，单实例用命名互斥体 + `FindWindowW` 唤醒。
 
 ---
 
@@ -49,395 +49,252 @@ Tauri 侧基线：窗口是 WebView2（Win11 自带运行时）；关闭窗口 =
 
 ### D1 · 注册表访问收口到 `registry.rs`
 
-五个函数（`get_default_value`/`set_default_value`/`delete_key`/`key_exists`/`list_subkeys`），调用方只传相对 `Software\Classes` 的路径。路径拼接、"不存在"判定（`is_not_found`，`registry.rs:32`，按 HRESULT 0x80070002 比裸值）、错误上下文（`reg_error` 带完整键路径）只写一次。
-**代价**：新语义要先扩 `registry.rs`。`zed.rs:143`（卸载表）与 `association.rs:107`（`FileExts`）是已批准的两处例外，新增例外要记入本文。
+全部封装在 `logic/registry.rs`：`get_default_value` / `set_default_value` / `delete_key` / `key_exists` / `list_subkeys`（相对 `Software\Classes`，前缀拼接只在 `full_path`），以及 **HKCU 根相对**的 `set_named_value` / `get_named_value` / `remove_named_value` / `value_names` / `delete_key_tree`（供应用注册与自启动）。D45 新增 `key_state`（一次打开同时拿存在性与默认值）。错误统一 `reg_error` 带完整键路径，错误码按 HRESULT 0x80070002 判断不存在。已批准例外：`zed.rs` 卸载表、`association.rs` `FileExts`。
 
 ### D2 · 关联枚举"双源合并"，ProgID 归属三规则
 
-`association.rs:42`：源 A 遍历扩展名键解析**实际生效** ProgID（`effective_prog_id`：`UserChoice` 优先 → 扩展名键默认值）；源 B 补通道自有前缀的 ProgID 键；按扩展名去重。
-归属判定 `owns_prog_id`（`zed.rs:95`）三规则：① 自有前缀 ② `Applications\<exe 名>` ③ `<ProgID>\shell\open\command` 含本通道 exe 名——规则 ③ 是覆盖 `md_auto_file` 这类系统命名的唯一手段，没它就列不出便携安装。
-**已知代价**：规则 ③ 是子串匹配，理论上误纳 command 里含 `zed.exe` 的非 Zed ProgID；列表项悬停即显示真实 ProgID，可自查。
+`logic/association.rs::list_associations_with_classes`：源 A 遍历扩展名键解析**实际生效** ProgID（`UserChoice` 优先 → 扩展名默认值）；源 B 补通道自有前缀的 ProgID 键；按扩展名去重排序。归属判定 `Channel::owns_prog_id` 三规则：① 自有前缀 ② `Applications\<exe 名>` ③ `<ProgID>\shell\open\command` 含本通道 exe 名（大小写不敏感；覆盖 `md_auto_file` 等系统命名）。D45 增加遍历内缓存（D45）。
 
 ### D3 · 共享 ProgID 不拆分，只做醒目提示
 
-`Applications\ZedG.exe` 被所有"用打开方式关联到 Zed"的扩展名共用，改其 `DefaultIcon` 会连带影响全部。
-**选择**：不自动创建 per-extension ProgID 隔离（会改写用户关联结构，超出"只改图标"边界）；用 `shared_prog_id`（`association.rs:34`）标记，UI（`App.tsx` 的 `Row`，行 476）显示橙色"共享"徽标 + 悬停说明。
+`Applications\ZedG.exe` 被所有"用打开方式关联到 Zed"的扩展名共用。不自动创建 per-extension ProgID 隔离（改写用户关联结构超出边界）；用 `is_applications_prog_id` 标记为 `shared_prog_id`，UI 显示橙色"共享 N"标签 + 悬停列出受影响扩展名；写入行为见 D41。
 
 ### D4 · 三种图标模式，自定义缺失一律回退系统图标
 
-`resolve_icon_value`（`icon.rs:166`）：`System` 走 `system_icon_for` 映射表（`icon.rs:51`，40+ 扩展名 → 5 个 imageres 资源，兜底 `-102`）；`App` 写 `"<zed.exe>",0`；`Custom` 找 `<目录>\<扩展名>.ico`，**缺失则回退 System 并打印提示**（`icon.rs:187`）。
-**原因**：图标是可选装饰，不该因缺一个 .ico 整批失败，也不该静默无反馈。
-**注意**：`Custom` 只查单层、只认 `<扩展名>.ico`。
+`resolve_icon_value`（`logic/icon.rs`）：`System` 走 `system_icon_for` 映射（40+ 扩展名 → 5 个 imageres 资源，兜底 `-102`）；`App` 写 `"<zed.exe>",0`；`Custom` 按 `<ext>.ico` → `<ext>.png`（包装为 ICO，D40）→ `default.ico` → `default.png` → 系统图标；**缺失即回退并记录回退清单**（日志 `back.fallback`）。逐项 `custom_icon` 优先级最高。`Custom` 只查单层。
 
 ### D5 · Zed 路径检测四级回退 + 手动兜底
 
-`detect_zed_path`（`zed.rs:127`）：卸载注册表 → 常见目录 → PATH 中 scoop `.shim` 解析真实 exe（支持自定义根，`zed.rs:240`）→ `%USERPROFILE%\scoop\apps\<包>\current[\bin]`。
-**兜底**：界面"选择…"按钮手动指定（走 `plugin-dialog` 的文件选择，`App.tsx` 的 `pickZed`），检测失败不封死功能。
+`detect_zed_path`（`logic/zed.rs`）：卸载注册表 → 常见目录 → scoop shim 解析（支持自定义根）→ `%USERPROFILE%\scoop\apps\<包>\current[\bin]`（**优先包根 GUI exe**，避免关联指向 console 子系统的 `bin\` shim 导致闪黑窗）。界面"手动选择…"兜底。
 
-### D6 · 通信模型：invoke + `progress` 事件（取代 egui 版的 mpsc）
+### D6 · 通信模型：单进程直接调用 + 后台执行器（取代 Tauri invoke/事件）
 
-- 一次性调用返回结果：`load_state` 返回 `{ zedPath, associations, log[] }`（`lib.rs:88`）；前端把 `log[]` 追加进日志面板。
-- 批量写入逐项 `emit("progress", {current,total,extension})`（`lib.rs:97`；发射点在 `lib.rs:236`/`294`），前端进度条直接消费。
-- 后端唯一共享状态是 `busy: Arc<AtomicBool>`（`lib.rs:36`），只服务关窗拦截；**UI 状态全在 React**，无锁、无共享可变数据。
-- **代价**：busy 在前端与后端各存一份（前端控制禁用视觉、后端决定拦截关窗），必须同进同出；协议变化要同步 `api.ts` 与 `lib.rs` 两处。
+- **无 IPC、无 DTO 序列化**：界面直接读写 `state::AppState`（GPUI Entity）；`logic::ops` 的同步操作由 `state::ops_impl` 放进 `cx.background_spawn` 执行，结果经 `this.update(cx, ...)` 写回。
+- 批量写入的逐项进度经 `futures::channel::mpsc::unbounded` 送回界面线程（`Progress { current, total, extension }`），驱动进度条。
+- 后端唯一跨线程状态是 `logic::ops::BUSY: AtomicBool`（`BusyGuard` 持有），只服务托盘「退出」判断。
+- 代价：无（原先的协议同步面消失）；`views` 只能通过 `AppState` 的方法触发动作，保持单向数据流。
 
 ### D7 · busy 串行 + 写完自动重扫
 
-前端 `busy` 状态（`App.tsx:42`）禁用通道下拉/操作按钮/刷新；`apply`/`remove`/`refresh` 在 `finally` 里复位，写操作额外 `load(channel)` 重扫（`App.tsx:155`/`189`），保证"已设置/默认"徽标与注册表真实一致，而不是靠前端猜。
+写操作期间 `busy = true` 禁用通道/操作/刷新并显示进度条；`apply` / `remove` / `refresh` / `undo` / `register` 在完成后 `reload()` 重扫（复用已检测的 Zed 路径，只重读关联），保证"已设置/默认"徽标与注册表一致。`progress = None` 且 `busy` 时显示不确定进度条。
 
-### D8 · 三处确认 + 关窗拦截
+### D8 · 确认流程与关窗拦截（已随 D39 调整）
 
-`DIALOG_TEXT`（`App.tsx:765`）三案：`remove`（删键，不可撤销）、`refresh`（桌面/任务栏短暂消失）、`quit`（任务未完成退出会留下半套状态）。
-关窗：`lib.rs:376` 的 `on_window_event(CloseRequested)` —— `busy` 为真则 `api.prevent_close()` + `emit("close-requested")`，前端弹确认框；确认后 `confirm_quit`（`lib.rs:370`）清标志并 `window.destroy()`（destroy 不再触发 `CloseRequested`，不会二次拦截）。
+确认对话框三类：`remove`（删 DefaultIcon，不可撤销但有快照可撤销一次）、`refresh`（仅勾选重启 Explorer 时，桌面短暂消失）、`undo`（一次性）。关闭窗口（标题栏 × / Alt+F4 / 任务栏关闭）一律 **隐藏到托盘**，不再弹退出确认——关闭已不是退出（D39）。危险/可见副作用操作只能由用户显式触发。
 
 ### D9 · 刷新拆三档，默认"通知 + 清缓存"，重启 Explorer 需勾选并确认
 
-`refresh_explorer`（`lib.rs:333`）始终 `SHChangeNotify`；清缓存与重启 Explorer 由 `RefreshCard`（`App.tsx:679`）复选框控制（默认勾清缓存、不勾重启）。清缓存对占用文件"跳过继续"（`refresh.rs:47` 起）；`taskkill` 非零退出码不算错误（`refresh.rs:107`）；重启后 `sleep(2s)` 再拉起（`refresh.rs:112`）。
+`refresh_explorer` 始终 `SHChangeNotify`；清缓存与重启 Explorer 由设置页复选框控制（默认勾清缓存、不勾重启）。清缓存对占用文件"跳过继续"；`taskkill` 非零退出码不算错误；重启后等 2 秒再拉起。
 
 ### D10 · 批量操作失败不中断，末尾汇总成一条错误
 
-`batch_set_icons`/`batch_remove_icons`（`icon.rs:123`/`147`）逐项 try，失败收进 `failures`，全部处理完由 `summarize_failures`（`icon.rs:204`）产出"X 项中 Y 项失败（md、rs）"。原因：单点权限异常不该中断整批，进度条也不会因中途 `?` 提前返回而到不了 100%。
+`batch_set_icons` / `batch_remove_icons` 逐项尝试，失败收进 `failures`，末尾 `failure_log` 汇总"X 项中 Y 项失败（ext: 原因; …）"。回退（`fell_back`）与共享迁移（`migrated`）同样汇总成日志。
 
-### D11 · 前端布局与样式约定
+### D11 · 布局与样式约定（GPUI 版）
 
-- 布局：`.app` 三行 grid = 顶栏 / 主区（35% 侧栏 + 内容）/ 132px 日志（`styles.css:84`）。
-- 主题：两套 CSS 变量（`styles.css:2` 深色、`:26` 浅色），组件样式只引用变量，不写死颜色。
-- 组件分层：`App.tsx:30` 集中状态与流程；`Row`/`Card`/三张卡片/`LogPanel`/`ConfirmDialog` 为纯展示（props 进、回调出）。
-- 后端 DTO 一律 camelCase（`#[serde(rename_all)]`），前端 `api.ts` 类型与之一一对应。
-- 悬停说明用 `title` 属性（对齐旧版"所有可交互控件有悬停说明"）。
+- 布局：根列 = 标题栏（自动）/ 主区（`flex_1`，保底 180px）/ 日志拖拽条 6px / 日志面板；主区行 = 侧栏（`--sidebar-w`）| 6px 拖拽条 | 内容区（进度/提示条常驻 + 滚动卡片区）。无 CSS grid，全部用 flex 等价实现；显式两列卡片容器（D29）。
+- 主题：`ui/src/theme.rs` 两套 `Theme`（与旧 CSS 变量逐值对应，含 alpha），组件只通过 `cx.theme()` 取色。
+- 分层：`ui`（设计系统 + 通用控件）→ `views`（纯展示 + `AppState` 动作回调）→ `state`（全部状态与异步编排）→ `logic`（纯逻辑，不依赖 GPUI）。
+- 交互控件：自绘 tooltip / 右键菜单 / 下拉 / 对话框 / 滚动条（D27/D32/D46）。
+- 键盘：GPUI action + key context：全局键绑定在 `"Zwico"`（非输入态用 `"Zwico && !TextInput"`），输入框内编辑键绑定在 `"TextInput"` 上下文且优先级更高。
 
 ### D12 · 控制台与日志双轨
 
-`main.rs` release 隐藏控制台（`windows_subsystem`）；五个逻辑模块保留 `println!`（debug 可见，带 `[关联]`/`[图标]`/`[批量]`/`[刷新]` 前缀）；**用户可见日志走命令返回值或事件**，由前端日志面板渲染（错误标红）。
+release 隐藏控制台（`windows_subsystem`）；逻辑模块保留带前缀 `println!`（debug 可见：`[关联]`/`[图标]`/`[批量]`/`[刷新]`/`[应用注册]`/`[检测]`）；**用户可见日志走 `LogLine { key, params, level }`**，由界面按当前语言渲染并按级别着色。
 
-### D13 · 体积与运行时的取舍
+### D13 · 体积与运行时的取舍（GPUI 版）
 
-`Cargo.toml` release 仍体积优先（`opt-level="s"` + lto + strip + codegen-units=1）；Tauri 版多出 WebView2 运行时依赖（Win11 自带）与前端资源，体积/内存高于 egui 版——换取样式生产力，这是有意交换。
+无 WebView2 依赖；GPUI/DirectX 11 直接编译进 exe；`.cargo/config.toml` 用 `+crt-static` 静态链接 CRT（单 exe 可分发）；release profile 体积优先（`opt-level="s"` + lto + strip + codegen-units=1）。debug 构建较慢（GPUI 未优化），日常可用 `cargo run`。
 
-### D14 · 视觉规范（egui 版定的，Tauri 版原样沿用）
+### D14 · 视觉规范（egui 版定的，逐版沿用，GPUI 版像素级实现）
 
-- **层级**：深色四级灰阶——窗口底 `17/18/21` → 顶栏/日志 `21/22/26` → 侧栏 `24/25/29` → 卡片 `30/32/37`（`styles.css:2` 起）；浅色为白卡片 + `#F4F5F8` 底，靠 1px 描边区分。
-- **统一构件**：卡片 `.card`（`styles.css:441`）、徽标 `.pill`、列表行 `.row`（整行点击、悬停高亮、选中左侧 3px 强调条，`styles.css:306`/`328`）、主按钮 `.btn--primary`、危险描边 `.btn--danger`。
-- **禁用态必须实色**。踩过两次同类坑：① `gamma_multiply` 会连 alpha 一起乘（主按钮在浅色下整块透明）；② 显式设色的按钮不会被自动变灰（"恢复默认"忙碌时仍鲜红、看着能点）。Tauri 版对应 `.btn--primary:disabled`（`styles.css:176`）与 `.btn--danger:disabled`（`:191`）给实色灰。
-- **布局容量**：窗口 960×720、最小 760×540（`tauri.conf.json:16`），底部日志 132px；右侧三张卡片该尺寸下免滚动。
+- **层级**：深色四级灰阶——窗口底 `#0f1115` → 顶栏/日志 `#15181e` → 侧栏 `#1a1d24` → 卡片 `#1a1d24`（输入底 `#0c0e12`、悬停 `#22262e`）；浅色白卡片 + `#f5f6f9` 底，靠 1px 描边区分。
+- **统一构件**：卡片（10px 圆角、`10/12/11` 内边距、gap 8）、胶囊徽标（2×9 / 11px）、小标签（1×6 / 10.5px）、列表行（30px 高、整行点击、悬停高亮、选中左侧 3px 强调条 + accent-soft）、主按钮、危险描边/危险实心按钮、注意按钮、工具按钮（accent-soft 底 + accent 描边）。
+- **禁用态必须实色**：`disabled-bg` / `disabled-fg`（不给透明度）。
+- **布局容量**：窗口 960×720、最小 780×560；日志默认 150px。
+- 具体色值、圆角、字号、间距见 `ui/src/theme.rs` 与 `ui/src/metrics.rs`（D46）。
 
 ### D15 · 启动自动选择通道
 
-`initial_channel`（`lib.rs:142`）：先找"注册表里已有该通道 ProgID"的通道，再找"检测到 exe"的，否则回退 stable；自动切换写一条日志。
-**原因**：本机只装 ZedG（scoop），停在 Stable 会空列表 + "未检测到"两连击。
+`ops::select_channel`：① 注册表已有该通道 ProgID ② 检测到 exe ③ 回退 stable；`bootstrap` 一次完成"选通道 + 检测 + 枚举"并写自动化日志/提示。当前通道探测不到时再全量扫描一次并自动选用第一个候选。
 
-### D16 · 主题持久化（localStorage）
+### D16 · 主题持久化（config.json）
 
-`App.tsx:28`：主题存 `localStorage`，跨启动记住。
-**代价**：WebView 数据目录里多一条记录，清缓存会重置；旧 egui 版没有这个行为，属迁移时顺手加的。
+主题随 `Config` 存于 `%APPDATA%\dev.qoder.rsicon\config.json`（取代 WebView `localStorage`）；`Theme::init` 切换全局主题。
 
-### D17 · 迁移到 Tauri 的取舍（为什么这个仓库存在）
+### D17 · 迁移到 Tauri 的取舍（历史记录，已被 D44 取代）
 
-- **动因**：egui 的样式生产力受限——真软阴影、字重、过渡动画都要手搓；"UI 更好调整"是明确的迁移理由。
-- **做法**：`registry`/`zed`/`association`/`icon`/`refresh` 五个纯逻辑模块**零改动复用**（逐字节复制），只重写 UI 层；旧 egui 仓库保留为可运行的参考实现，其文档也保留原样（用户 2026-10-12 确认）。
-- **代价**：exe 体积/内存上升；依赖 WebView2 运行时；前后端协议成为新维护面（`api.ts` ↔ `lib.rs` 要同步）。
-- **被否决的备选**：留在 egui（样式上限低）；GPUI（2026 年仍无稳定 API/文档，迁移面不比 Tauri 小）。
+旧 React 版因样式生产力从 egui 迁到 Tauri/WebView；GPUI 版证明"原生 Rust 也能有完整样式系统"（Theme、变量驱动、自绘控件），于是再次迁移并去掉 WebView。
 
-### D18 · 五个逻辑模块已相对 egui 版分叉（原"逐字节复用"不再成立）
+### D18 · 五个逻辑模块分叉（历史；单源码后失效）
 
-2026-10-12 的缺陷修复动了这三个模块，其余函数仍逐字节相同：
+Tauri 版相对 egui 版分叉（批量汇报、缓存枚举等）。GPUI 版以 Tauri 版源码为基线**单源维护**（`logic` crate），不再有双仓同步问题；此后的优化记为 D45。
 
-- `icon.rs`：批量接口返回 `BatchReport`（成功/回退/失败明细）；新增逐项图标、`IconState` 与 DefaultIcon 值解析；写前校验 ProgID 键仍存在
-- `association.rs`：`Software\Classes` 由枚举两次改为一次；扩展名与前缀统一小写比较；新增 `icon_state` 与 `shared_with`
-- `zed.rs`：`owns_prog_id` 三条规则统一小写比较；新增 `as_key`/`from_key`
+### D19 · busy 由 RAII 守卫持有，只读操作不置 busy
 
-**后果**：两仓库不再能整文件复制同步，§6 待决 2（单一来源）由"要不要做"升级为"**必须做**"——建议抽 `crates/rsicon-core`，两套 UI 共用同一份源码。
-
-### D19 · busy 由 RAII 守卫持有，只读命令不置 busy
-
-`lib.rs` 的 `BusyGuard`：`acquire()` 置忙并返回守卫，`Drop` 复位。
-**原因**：早期实现把 `store(false)` 写在 `spawn_blocking(...).await?` **之后**，join 失败（任务 panic）时提前返回 → 标志永久为 true → 此后每次关窗都被 `prevent_close` 拦下。
-**配套**：`bootstrap` / `load_state` / `scan_ico_count` / `undo_status` 不置 busy；"读"不该阻塞关窗，界面禁用视觉由前端自己的 busy 状态控制（两者解耦）。
+`logic::ops::BusyGuard`：`acquire()` 置忙并返回守卫，`Drop` 复位（任何返回路径含 `?` 与 panic 展开）。`bootstrap` / `load` / `scan_ico_count` / `undo_status` 等只读操作不置 busy。
 
 ### D20 · 新能力的落点与边界
 
-| 能力 | 命令 / 落点 | 边界 |
-|---|---|---|
-| 图标失效检测 | `load_state` 返回 `iconState`；判定在 `icon.rs:inspect_icon_value` | 只读判断，不改写 |
-| 一键修复失效图标 | 复用 `apply_icons`（前端筛出失效项） | 按**当前来源**重设，不猜原始来源 |
-| 写入前快照 + 撤销 | `undo_status` / `undo_last`，快照存应用数据目录 `undo.json` | **一次性**使用；不改注册表以外的用户文件 |
-| 逐项图标 | `TargetDto.customIcon` → `resolve_icon_value` 最高优先级 | 文件不存在时回退系统图标并计入回退清单 |
-| 预设导入导出 | `save_preset_file` / `load_preset_file` | 仅接受 `.json`、上限 1 MiB；导入只改界面配置，**需用户显式「应用」才写注册表** |
-| 写入后自动通知 | `apply_icons` / `remove_icons` 末尾调 `refresh::notify_system` | 只有广播通知是自动的；清缓存与重启 Explorer 仍需显式触发并确认（D9 不变） |
+图标失效检测（`icon::inspect_icon_value`，`IconState::Missing`）、一键修复（前端筛 missing 复用 `apply_icons`）、写入前快照 + 一次性撤销（`logic/undo.rs`，`undo.json`）、逐项图标（`IconTarget.custom_icon` 最高优先）、预设导入导出（仅 `.json` ≤1 MiB，导入只改界面配置，需显式「应用」）、写入后自动通知（仅 `SHChangeNotify` 自动；清缓存/重启 Explorer 仍需显式触发）。**为何只有通知可以自动**：`SHChangeNotify` 无副作用；其余属破坏性/可见副作用。
 
-**为何只有通知可以自动**：`SHChangeNotify` 无副作用；清缓存与重启 Explorer 属破坏性/可见副作用操作，按 AGENTS §3.5 必须由用户显式触发。
+### D21 · UI 分层与约定（GPUI 版）
 
-### D21 · UI 重构后的前端约定
+- **依赖**：`views → state → logic / paths`；`views → ui → gpui`；`state → ui / i18n / logic`；`ui` 不依赖 `logic`/`state`。
+- **状态**：全部在 `state::AppState`（配置、列表、选中、搜索、日志、对话框、菜单、下拉、浮层提示、预览图、SVG 工具、输入框实体…）。视图只读 `app.read(cx)`，事件用 `app.update(cx, |app, cx| app.method(cx))`。
+- **输入框**：`ui::input::TextInput`（`EntityInputHandler` 实现，支持中文 IME 组合、选区、复制粘贴）；失焦经 `on_mouse_down_out` 延迟交还根视图焦点（`FocusFallback`），保证全局快捷键。
+- **反馈**：每个异步动作都有「忙碌指示 + 进度条 + 浮层提示 + 日志」四重反馈；失败统一 `fail_encoded()`（浮层 + 错误日志同时落地）。
+- **配置持久化**：`config.json`（含主题、语言、来源模式、图标目录、逐项图标、两个刷新开关、侧栏宽度、日志高度、折叠态、启动行为、关注列表、关注筛选）；面板尺寸读取/窗口 resize 时都经夹紧；拖动中间值不落盘，松手/双击复位时写入。
 
-- **分层**：`api.ts`（协议）→ `lib/*`（纯函数）→ `hooks/*`（状态与副作用）→ `components/*`（纯展示）。状态只存在于 `useAppStore` 一处，组件只收 props、只回调。
-- **布局**：三行 grid（顶栏 / 主区 / 日志）；主区三列 = 列表 `--sidebar-w` + 6px 拖拽条 + 内容区。
-- **响应式**：卡片用 `auto-fit minmax(310px, 1fr)` 承担主要自适应（不依赖 JS 断点）；`<1080px` 收紧卡片与内边距，`<900px` 侧栏收窄到 `min(230px, 38vw)`、隐藏拖拽条、日志降到 124px，窗口高度 `<620px` 时日志再降到 104px。
-- **反馈**：每个异步动作都有「忙碌指示 + 进度条 + 浮层提示 + 日志」四重反馈；失败统一走 `fail()`（同时写浮层与错误日志）。
-- **配置持久化**：`localStorage` 的 `rsicon-config-v1` 保存主题、来源模式、图标目录、逐项图标、两个开关、侧栏宽度、日志折叠态（D16 只存了主题）。
-- **开发预览**：`src/dev-mock.ts` 仅在 DEV 且检测不到 Tauri 运行时时装入假数据，便于只调试界面；支持 `?theme=light` / `?log=collapsed` / `?sidebar=360` 覆盖形态。生产构建会移除该分支。
+### D22 · 无边框窗口 + 自绘标题栏（GPUI）
 
-### D22 · 无边框窗口 + 自绘标题栏
+`WindowOptions { titlebar: TitlebarOptions { appears_transparent: true, title }, window_min_size, .. }`：系统标题栏隐藏，Windows 后端保留 `WS_THICKFRAME`（可缩放 + 系统阴影/圆角），标题栏由 `views/titlebar.rs` 自绘；品牌区用 `.window_control_area(WindowControlArea::Drag)` 走系统 `HTCAPTION` 实现原生拖动；**窗口按钮只有最小化与关闭**（`window.minimize_window()` / `state::window::hide_to_tray`——按要求移除最大化控件）。开窗后 `state::window::disable_maximize` 用 `SetWindowLongPtrW` 去掉 `WS_MAXIMIZEBOX` 样式，使标题栏双击不再最大化（保留 `WS_THICKFRAME`，边缘缩放不受影响）。Alt+F4/任务栏关闭由 `window.on_window_should_close` 拦截并隐藏。窗口 960×720 居中，最小 780×560。
 
-窗口改 `decorations: false`（`tauri.conf.json`），标题栏由 `components/TitleBar.tsx` 自绘：左侧品牌区兼作拖拽区（`window_start_drag` 命令，双击切换最大化），右侧为通道选择、主题、最小化/最大化/关闭。
+### D23 · 图标预览：GDI 渲染成 BGRA，直接上传纹理
 
-- **关闭必须走 `window_close`（= `Window::close()`）而不是 `destroy()`**：前者会触发 `CloseRequested`，任务进行中仍会被 D8 的拦截逻辑挡住。
-- **窗口边缘缩放依赖系统保留的 `WS_SIZEBOX`**：查 tao 源码确认，`to_window_styles` 在 `resizable: true` 时始终加入该样式，而 `decorations: false` 只移除标题栏相关样式（`adjust_window_rect` 里对 `WS_SIZEBOX` 的处理只作用于"计算客户区尺寸"的临时副本）。因此**不需要**自绘 8 向缩放热区，也**不需要**引入 `tauri-runtime` 依赖去拿 `ResizeDirection`。
-- 窗口配置同时开了 `shadow: true` 以获得 DWM 阴影；`.app` 内侧加 1px 描边让窗口边界清晰。
+`logic/iconrender.rs`：`SHDefExtractIconW`（支持负数资源 ID）→ `GetIconInfo` → `GetDIBits` 32bpp → alpha/AND 掩码处理 → 面积平均缩放到 32×32，缓存按（值，尺寸）记忆化。GPUI `RenderImage` 原生 BGRA：`state::ops_impl::request_previews` 在后台取位图，前台用 `ui::image::image_from_bgra` 构纹理；**去掉了旧版的 PNG 编码 + base64 + WebView 解码**。列表行显示 16px（请求 32px 一次兼顾悬停放大）；任一步失败返回 `None`，行内显示虚线占位；悬停图标时自绘 tooltip 显示 32px 大图 + 扩展名 + 来源详情。
 
-### D23 · 图标预览：GDI 渲染成 PNG，前端按值缓存
+### D24 · SVG 转 ICO：改为 Rust 侧 resvg（取代前端 Canvas）
 
-列表行在扩展名**前面**直接显示该项当前真实生效的图标（`iconrender.rs` + `components/AssociationList.tsx`）。
-
-- 渲染链：`SHDefExtractIconW`（支持负数资源 ID，如 `imageres.dll,-102`）→ `GetIconInfo` → `GetDIBits` 读 32bpp → alpha 优先取位图通道、缺失时按 AND 掩码推断 → 面积平均缩放到 16×16 → 自写 PNG 编码（zlib stored block）→ `data:image/png;base64`。
-- **降级**：任何一步失败都返回 `None`，前端显示虚线占位方块，不影响功能。
-- **缓存策略**：后端按「值 + 尺寸」缓存（同一 `imageres.dll,-102` 只渲染一次）；前端按值去重后再请求，因此 439 个扩展名通常只发个位数请求。
-- 这是继 `refresh.rs` 之后**第二处允许 `unsafe` 的模块**，所有调用点标注 `// SAFETY：`。
-- 解码后的 PNG 由测试断言（`iVBORw0KGgo` 前缀 = PNG 魔数），并有 `render_probe` 探针打印真实图标的渲染结果。
-
-### D24 · SVG 转 ICO：全部在前端完成
-
-`lib/ico.ts` + `hooks/useSvgIco.ts` + `components/SvgToIcoDialog.tsx`。**不新增任何依赖**（未引入 resvg 之类光栅化库）。
-
-- SVG 文本 → Blob → `Image` → Canvas 光栅化 → PNG → ICO 容器（Vista+ 支持的「PNG 内嵌」形式：`ICONDIR` + `ICONDIRENTRY[]` + PNG 数据，256 用字节位 0 表示）。
-- 可选尺寸 16/24/32/48/64/128/256，前端即时预览，输出前可反复调整。
-- 后端只提供两个受约束的文件命令：`read_svg_file`（限 `.svg`、≤4 MiB）与 `save_ico_file`（限 `.ico`、≤4 MiB）。
-- **跨端闭环验证**：`iconrender.rs` 的 `ico_container_is_readable_by_system` 按同一结构手工构造 ICO 写入临时文件，再用系统 API 读回并断言内部 PNG 完好 —— 以此证明前端生成的 `.ico` Windows 能认（而不是只靠肉眼）。
+`logic/svg_ico.rs`：`usvg` 解析 → `resvg::render` 按尺寸等比光栅化（与旧 Canvas `drawImage(img,0,0,size,size)` 一致）→ 自写 PNG 内嵌 ICO 容器（`ICONDIR + ICONDIRENTRY[] + PNG`，256 用 0 表示）。尺寸 16/24/32/48/64/128/256。预览用 `render_preview`（最长边 ≤100，不放大）转 `RenderImage`。`generated_ico_is_readable_by_system` 用系统 API 读回验证容器可被 Windows 识别。后端只提供受约束的文件命令：`read_svg_file`（`.svg` ≤4 MiB）/ `save_ico_file`（`.ico` ≤4 MiB）。依赖：`resvg 0.49`（与 GPUI 自带同版本）。
 
 ### D25 · Zed 安装自动扫描
 
-`zed.rs::scan_installations` 全量扫描本机候选，命令 `scan_zed_installations` 返回给界面（`IconSettingsCard` 的「自动检测」按钮 + 结果列表）。
+`zed::scan_installations`：卸载注册表 → 常见目录 → scoop（shim + apps）→ PATH，去重并按通道/路径排序；`scan_zed` 只有一个结果时自动采用，多个时列出供点击选用。
 
-- 来源与优先级：卸载注册表 → 常见安装目录（含 `%ProgramFiles%` / `%LOCALAPPDATA%\Programs` 下名字含 zed 的一级目录）→ scoop（shim 解析 + `apps/*` 扫描，支持自定义根）→ PATH。
-- 与 `detect_zed_path` 的区别：**不限通道、不提前返回**，尽量列全供用户挑选。
-- 通道判定：文件名精确匹配通道 exe 名优先，否则按路径关键字兜底。
-- **自动选用规则**：`bootstrap` 时若当前通道探测不到 Zed，则全量扫描并自动选用第一个候选（写日志说明来源）；界面上的「自动检测」在只扫到一个结果时也会自动选用。
+### D26 · 布局尺寸的边界约束（state/config.rs）
 
-### D26 · 布局尺寸的边界约束
+`clamp_sidebar_width`（200–420，内容区至少 380）、`clamp_log_height`（72–420，主区至少 260 并扣 `CHROME_HEIGHT` 56）；所有拖拽（`views/root.rs` 的 `DragState` + `on_drag_move`）与窗口 resize（`observe_window_bounds` → `clamp_panel_sizes`）都必须经过；持久化值读取时立即夹紧；`Config::clamp_*` 有单测。双击拖拽条恢复默认（288 / 150）。响应式：宽度 ≤1080 收紧内边距（12→10），≤900 单列 + 侧栏 `min(230, 38vw)` + 隐藏竖向拖拽条 + 隐藏标题栏副标题 + 设置页单列与栏目竖排/安装项换行，高度 ≤620 内边距 8。
 
-`lib/layout.ts` 提供 `clampSidebarWidth` / `clampLogHeight`，所有拖拽与窗口 resize 都必须经过它们：
+### D26b · Grid 子项显式列位（历史）
 
-- 侧栏：200–420px，且**保证内容区至少 380px**
-- 日志：72–420px，且**保证主区至少 260px**
-- 窗口 `resize` 时重新夹紧（hook 内对"值未变"的情况直接返回原 state，避免无谓重渲染与 localStorage 写入）
-- 日志面板新增横向拖拽条（折叠时隐藏）
-- **持久化值必须在读取时夹紧**：`loadConfig()` 里立即 clamp。配置存的是"上次窗口尺寸下拖出来的值"，直接沿用到更小的窗口会把主区压到看不见（实测：日志 420px + 560px 高窗口 → 主区只剩 93px，卡片区几乎不可见）。
-- `clampLogHeight` 的上限公式要扣掉标题栏与拖拽条的高度（`CHROME_HEIGHT`），否则算出的上限偏大，实际仍会把主区压到 `MAIN_MIN` 之下。
-- **CSS 侧双保险**：`.app` 第二行 `minmax(180px, 1fr)` 保证主区保底高度；`.logpanel` 加 `max-height: 62vh`。JS 夹紧负责精度，CSS 兜底负责安全网，两者都要有。
-
-### D26b · Grid 子项必须显式声明列位
-
-`.main` 是三列网格（侧栏 / 拖拽条 / 内容区）。窄窗口断点里拖拽条被 `display: none` 隐藏 —— 而**被移出文档流的元素不再参与 Grid 的自动放置**，于是内容区顺位落进第二列（也就是拖拽条那一列，宽度 0），表现为卡片被挤消失。
-
-- **规则**：网格子项一律显式写 `grid-column`，不依赖自动放置。只要存在"某个子项可能被隐藏"的可能，自动放置就不可靠。
-- 这类问题只在特定断点暴露（宽窗口下三项都在流中，自动放置恰好正确），属于"改完窄屏才发现"的典型。
+旧 CSS 的 Grid 自动放置问题在 GPUI 的 flex 布局下不存在；保留此条作为"隐藏一个子项不能让布局顺位漂移"的教训。
 
 ### D27 · 交互控件的自绘约定（tooltip / 下拉 / 预览）
 
-原生控件的弹层由系统绘制，无法与深色主题统一，因此统一自绘：
-
-- **提示（tooltip）**：不再用原生 `title`，一律用 `data-tip`（可配 `data-tip-icon` / `data-tip-title` 显示放大图标预览），由 `components/Tooltip.tsx` 的全局委托层渲染。
-  - 必须是 `position: fixed` 浮层而非 CSS 伪元素 —— 列表容器有 `overflow: auto`，伪元素会被裁剪。
-  - 上翻/下翻自动切换、左右夹在窗口内、移出延迟 60ms 收起（避免在图标与整行之间切换时闪烁）。
-- **下拉（dropdown）**：不再用原生 `<select>`，改用 `components/Select.tsx`（按钮 + 浮层列表，支持点击外部关闭、Esc、方向键、Enter）。原生 select 的选项弹层颜色由系统决定，在深色界面里是突兀的白底。
-- **图标预览**：列表行在扩展名前显示 16×16 图标（请求 32px 后由 CSS 缩显，一次请求兼顾放大查看）；悬停图标时由 tooltip 层放大到 32px 显示，并附上扩展名与图标来源。
-- **卡片高度**：`.content` 用 `align-items: start`，卡片高度贴合自身内容，不再被同行最高卡片拉伸。
+- **提示**：`ui::tooltip::Tip`（`text` / `title` / `icon`）+ `tooltip::attach` 挂到带 id 的元素；显示延迟 110ms；内容视图 `TooltipContent` 按旧 `.tooltip` 样式（panel 底、stroke-strong 描边、7px 圆角、阴影、padding 7×10、max-width 340、32px 图标、mono 标题、11.5px 说明）。由 GPUI 的 tooltip 机制托管：**贴着指针显示并在边缘自动翻转/夹紧**（与旧 CSS"相对元素居中在上方"位置略有差异，见 §5）。
+- **下拉**：`state.open_select` + `views/overlays.rs::render_select`，按钮位置由 `canvas` 写入 `channel_select_bounds` / `lang_select_bounds`（`Rc<RefCell<Option<Bounds>>>`）测量；浮层菜单右对齐、下移 4px、`min-width 180 / max-width 288`、带描边与阴影；点击遮罩（`occlude`）关闭；↑↓ 移动高亮、Enter 选中、Esc 关闭；当前项 accent-soft + accent 文字，键盘高亮 bg-hover。
+- **右键菜单**：`views/overlays.rs::render_menu`（宽 236、行 30px 估算夹在窗口内、`occlude` 遮罩、`menu-backdrop` 点击外部关闭、Esc 关闭；分隔/禁用/危险项样式同旧 `.ctxmenu`）。
+- **卡片高度**：内容列 `align-items: start`（`items_start`），卡片高度贴合内容。
 
 ### D28 · 操作卡片的元素编排
 
-「操作」卡按「主操作 → 次操作 → 撤销 → 工具」四层排列，用 `.card__divider` 分隔：
+「操作」卡：应用到选中（主按钮，带数量）→ 应用到全部 / 恢复默认（并排）→ 分隔 → 撤销上次操作 + 说明 → 分隔 → SVG 转 ICO（工具按钮）。刷新与修复卡：失效徽标 + 一键修复（attention）→ 立即刷新（主按钮）→ 附加动作摘要 + 「调整」链接 → 重启警告条。
 
-1. 应用到选中（主按钮，带数量）
-2. 应用到全部 / 恢复默认（并排次级）
-3. 撤销上次操作（全宽，下方一行小字说明可撤销的范围与时间）
-4. SVG 转 ICO 生成图标（`.btn--tool`：强调色描边，作为工具入口更醒目）
+### D29 · 卡片区显式两列容器
 
-撤销原先独立成卡（`UndoCard`），因内容偏少且与操作语义同源，已合并进本卡；`IconSettingsCard` 里的临时工具入口也一并移到这里。
-
-### D29 · 卡片区用显式两列容器（不用 Grid、也不用 CSS 多列）
-
-内容区各卡片高度差异很大（「图标设置」常是其他卡片的两倍以上）。方案的选择过程与最终结论：
-
-- **Grid 不可用**：按行对齐，行高取该行最高卡片 —— 矮卡片下方必然留白；`align-items: start` 只解决"卡片被拉伸"，解决不了"行内空洞"（实测截图可见）。
-- **CSS 多列（`columns`）同样不可用**，实测踩到两个坑：
-  1. 多列容器**高度必须自适应**：若压上固定高度（如 `flex: 1`），内容超出时会**横向新增列**而不是纵向滚动；
-  2. 更严重的是**窄容器下列宽不可控**：窗口拉到最小时卡片被压成一条竖线（列宽塌陷）。
-- **最终方案：显式两列容器** —— `.content`（flex row）+ 两个 `.content__col`（flex column，卡片在其中堆叠）：
-  - 宽屏左右并列；`≤900px` 自动堆叠为单列，顺序即 DOM 顺序，不随布局模式改变；
-  - 单列时列容器需 `flex: 0 0 auto`，否则 `flex: 1` 会作用到高度上压缩卡片；
-  - 卡片不再需要 `break-inside` / `margin-bottom`，列内间距由列容器的 `gap` 提供；
-  - 分组按高度配平：左列 = 图标设置；右列 = 操作 / 刷新与修复 / 预设。
-- 进度条与失效提示条位于卡片区之外的 `.content-area` 上层，滚动时始终可见。
+内容区 `.content` = flex row + 两个 flex col（左 = 图标设置；右 = 操作 / 刷新与修复），窄屏（≤900）自动堆叠单列（`flex-col`，列 `flex_none w_full`）。进度条与失效提示条在滚动容器之外常驻。
 
 ### D30 · 控件的视觉层级
 
-同一张卡片内要区分「主操作」与「从属选项」，避免权重倒置：
-
-- 「立即刷新资源管理器」是刷新动作的主操作 → 主按钮样式（`btn--primary`）。
-- 「清除图标缓存 / 重启 Explorer」只是它的**选项** → 左侧竖线 + 「刷新选项」小标题表达从属关系。
-- 开关的选中态刻意做"轻"：**浅底 + 强调色滑块**（而非实心强调底 + 白滑块）。否则两个开关会比主按钮更抢眼 —— 这是实测截图暴露的层级倒置问题。
+刷新卡主操作是"立即刷新"主按钮，清缓存/重启 Explorer 开关移到设置页、卡片只显示摘要；开关选中态"轻"：浅底（accent-soft）+ 强调色边框/滑块（`ui/switch.rs`）。
 
 ### D31 · 设置页与应用内视图切换
 
-主界面原先堆了 4 张卡片，其中相当一部分是"配一次就不动"的低频配置（Zed 路径、刷新开关、预设导入导出），却和每次都要用的操作（应用图标、撤销、刷新）抢同样的视觉位置。因此按**使用频率**而非功能相似度重新分配。
-
-- **形态**：应用内视图切换（`store.view`），不新开窗口 —— 多窗口需要额外的 capabilities、窗口状态与数据同步成本，而本项目状态集中在 `useAppStore`，同视图切换天然共享。
-- **布局**：两列（`.settings__grid` + `.settings__col`），宽度上限 1180px 并居中；`≤900px` 退化为单列。分组为「左列 = 外观与布局 / Zed 安装 / 刷新行为；右列 = 配置与数据 / 快捷键 / 关于」，该顺序在单列时仍是合理的阅读顺序。窄屏下单列还会解除固定宽度栏目（关于表与快捷键表改竖排、扫描结果的来源说明另起一行），避免内容被挤压。
-- **迁入设置页**（低频）：
-
-  | 项 | 原位置 | 理由 |
-  |---|---|---|
-  | Zed 可执行文件（路径 / 自动检测 / 扫描列表） | 图标设置卡 | 装好 Zed 后基本不动 |
-  | 清缓存 / 重启 Explorer 开关 | 刷新与修复卡 | 是"默认行为"偏好，不是每次刷新都要改 |
-  | 预设导入导出 | 预设卡（组件已删） | 备份/分享场景，低频 |
-  | 主题、日志默认折叠、面板尺寸重置 | 标题栏 / 拖拽 | 集中到「外观与布局」便于一次调整 |
-
-- **留在主界面**：图标来源模式与目录（每次应用前可能切换）、应用/恢复/撤销/刷新/修复（主流程）、SVG 转 ICO（工具入口）。
-- **两处刻意保留的"尾巴"**：
-  1. Zed 路径的**一行只读状态 + 「管理」跳转** —— 「Zed 应用图标」模式能否点击依赖它，完全隐藏会造成"为什么这个选项点不了"的困惑；
-  2. 刷新按钮下方的**附加动作摘要**（「附加动作：清除图标缓存」+「调整」）—— 同理，避免用户不知道点刷新会发生什么。
+`AppState.view: Main | Settings`（不新开窗口）；两列设置网格（主列 flex-grow 1.12 / 侧列 0.88，`max-w 1280`，整体 `max-w 1180` 页头；≤900 单列）。左列 = 外观与布局（含语言、日志折叠、面板尺寸重置）/ 启动行为 / 应用注册（仅 zedg）/ Zed 安装；右列 = 刷新行为 / 配置与数据 / 快捷键 / 关于。两处保留"尾巴"：图标卡里的 Zed 状态行 +「管理」跳转；刷新卡附加动作摘要 +「调整」。
 
 ### D32 · 右键菜单统一自绘
 
-原先只有日志行有自绘菜单（右键即复制该条），其余区域右键会弹出 WebView 的默认菜单 —— 里面是「重新加载 / 另存为 / 打印 / 检查」这类浏览器项，出现在桌面应用里既突兀也不安全（debug 构建还会暴露检查器）。
+列表行菜单：选中/取消选中、指定专属图标…、清除专属图标、复制 ProgID（hint 显示值）、复制当前图标值（无值时禁用）。日志行菜单：复制本条 / 复制全部 / 清空日志（危险色）。两者都带点击外部/Esc 关闭与遮罩 `occlude`（防止点击穿透——实测踩坑：未 `occlude` 时点遮罩会穿透触发下方单选卡）。
 
-- `components/ContextMenu.tsx`：统一菜单组件，`position: fixed` 并夹在窗口内；点击外部 / Esc / 滚动均关闭；支持分隔线与禁用项。
-- **全局拦截 `contextmenu`，输入框除外** —— 输入框需要系统的粘贴/全选。
-- 列表行菜单：选中/取消选中、指定专属图标…、清除专属图标、复制 ProgID、复制当前图标值（按当前状态决定可用性）。
-- 日志行菜单：复制本条 / 复制全部 / 清空日志（由"右键即复制"改为菜单，同时消除了误触清空的风险）。
+### D34 · 国际化：字典 JSON + 后端 key
 
-### D34 · 国际化：前端字典 + 后端 key
-
-界面支持中英双语，语言可手动固定或跟随系统。
-
-- **前端**：`src/lib/i18n.ts` 存放 353 条中英字典；`t(key, params)` 支持 `{0}` 占位，key 缺失时先回退中文、再回退 key 原文（不会出现空白，且便于发现遗漏）。语言是模块级状态，由 `useAppStore` 的 `lang` 配置驱动；`setLang()` 在 `loadConfig()` 内同步调用，保证**首帧**就是正确语言。
-- **后端**：日志与错误消息**必须返回 key**，不能返回中文 —— release 下没有控制台，日志是用户唯一的信息来源，若后端返回中文，英文界面会出现中英混杂。
-  - `LogLineDto` = `{ key, params, level }`；
-  - 命令返回的错误文本用 `text::encoded()` 编码为 `key\u{1}参数1\u{1}参数2`，前端 `tEncoded()` 还原；
-  - 通道名（`Channel::name_key`）、扫描来源（`Installation::source`）、操作名（`action_label`）都改为返回 key。
-- **语言选择**：`LangPref = "auto" | "zh" | "en"` 存配置；`auto` 时用 `navigator.language`（WebView 的语言即系统语言）判断，因此**首次启动会自动匹配系统语言**。
-- **校验**：`target/ui-check/check-i18n.py` 比对"代码引用的 key"与"字典条目"（当前 280 个引用全部命中、中英条目数一致）。新增文案后应跑一次。
+- 字典：`src/assets/i18n/{zh,en}.json`（编译期嵌入，键集一致由 `i18n::tests::dictionaries_have_same_keys` 校验，当前 434 条）。`t(key)` 取当前语言（缺失回退中文再回退 key）；`tf(key, params)` 替换 `{0}` 占位；**参数值本身是编码串（含 `\u{1}`）时递归翻译**；`t_encoded` 还原后端错误；`render(key, params)` 渲染日志行。
+- 后端：日志与错误只返回 key（`LogLine { key, params, level }` 或 `text::encoded(key, &[参数])`）。D45 修复了旧版把未翻译 key 塞进日志参数的问题（`channel.zedg` / `actionLabel.apply` / `source.*` 现在在 `logic` 侧先用 `i18n::t` 翻译）；补上了旧版硬编码在组件里的文案 key（失效提示条、`toast.icoSaved`、`toast.dismiss`、滚动条/拖拽提示、SVG/预设错误、关于页存储说明改为 config.json）。
+- 语言：`LangPref = auto | zh | en` 存配置；`auto` 用 Win32 `GetUserDefaultUILanguage` 判断主语言是否为中文；切换语言时同步更新输入框 placeholder、关闭打开中的菜单并重绘整树。
 
 ### D35 · 关联注册（边界扩张的唯一例外）
 
-原非目标明写"不做改变默认打开程序"。但用户需要"预置常用扩展名一键建立关联"，
-因此新增 `register.rs` —— 这是本项目**唯一会改变打开方式的功能**，配套约束：
-
-- **只能由用户在设置页显式触发**，前置确认对话框（`dialog.register.*`），不进任何自动流程、启动流程或测试；
-- 仍只写 `HKCU\Software\Classes`；**绝不触碰 `FileExts\<ext>\UserChoice`**（Windows 有完整性保护，且那是用户的默认程序选择）；
-- 写入内容：`<ProgID>\shell\open\command` = `"<zed.exe>" "%1"`、`<ProgID>` 描述、最后才写 `.<ext>` 默认值 = ProgID；
-- **扩展名已指向其他程序时一律跳过**（`RegisterState::TakenByOther`），报告占用者 ProgID，绝不覆盖用户既有选择；
-- 已指向本通道时视为已关联（`AlreadyZed`），不重复写。
-
-对应的关注列表（`watched`）本身是纯配置：勾选与保存不产生任何系统写入，只有点"建立关联"才写注册表。
+`logic/register.rs`：仅用户显式触发（设置页按钮 / 应用注册），只写 HKCU `Software\Classes`，绝不碰 `UserChoice`；扩展名已指向其他程序一律跳过（`TakenByOther`）；已指向本通道视为已关联；ProgID 描述写 `"<大写扩展名> 文件"`（资源管理器"类型"列友好显示）。
 
 ### D36 · UserChoice 的优先级，与「为何不改写它」
 
-**机制事实**（本设计依赖）：Windows 双击文件时按 `FileExts\<ext>\UserChoice` → `Classes\<ext>` 默认值 的顺序解析打开方式。
-
-- `UserChoice` 是系统「默认应用」里用户的选择，带 **Hash 完整性校验**（Hash 由用户 SID + 扩展名 + ProgID + 键的 LastWriteTime 计算）。程序写入时若不重算 Hash，Windows 会**忽略甚至重置**该扩展名的关联。
-- 因此 `register.rs` 写入的 `Classes\<ext>` 关联，**在 `UserChoice` 存在时不生效** —— 这正是"注册成功却看不到效果"的原因。列表也不会收录该扩展名，因为枚举用的"实际生效 ProgID"以 UserChoice 为准（D2）。
-- **本工具的选择：不改写它，改为把事实告诉用户**。
-  - `inspect_extension` 报告每个扩展名的真实状态（谁在生效、UserChoice 是否挡在前面）；
-  - 设置页把状态可视化（绿 = 已生效 / 黄 = 被覆盖）并给出统计；
-  - 提供 `open_default_apps_settings` 一键打开系统「默认应用」页 —— 那是唯一官方支持、能真正改变默认打开方式的途径（Windows 11 支持按应用批量设置）。
-- 已评估但暂不做：自行实现 Hash 算法（MD5 + `NtSetInformationKey` 设置键的 LastWriteTime）直接改写 UserChoice。技术上可行（第三方工具如 SetUserFTA 长期使用），但风险高（写错会破坏用户既有选择）、且需要未文档化 API，属于需要用户明确决策的事项。
+双击按 `UserChoice` → `Classes\<ext>` 默认值解析。`UserChoice` 带 Hash 完整性保护，程序写入会被忽略甚至重置。本工具选择不改写它：`inspect_extension` 报告真实状态，设置页用颜色徽标（生效/被覆盖/未关联）统计，并提供「打开 Windows 默认应用设置」按钮（唯一官方途径）。已评估但暂不做自行实现 Hash 算法改写 `UserChoice`。
 
 ### D38 · 应用注册（仅 zedg 通道）
 
-**背景**：Scoop 安装不写任何关联注册表 → 系统「默认应用」列表与右键「打开方式」都看不到 ZedG（官方安装器自带此注册，所以仅汉化版需要）。工具据此提供「应用注册」，补齐候选注册的完整形态。
+四层写入（全部 HKCU）：`RegisteredApplications` 条目 `ZedG → Software\ZedG\Capabilities`；Capabilities；每个扩展名的 `ZedG.<ext>` ProgID（类型描述 + DefaultIcon + 打开命令）；`Classes\.<ext>\OpenWithProgids` 挂候选 + `Classes\Applications\ZedG.exe`。只做候选注册，不写 UserChoice、不改 `Classes\<ext>` 默认值。移除注册清理上述全部条目。注册表 `values()` 迭代器直接产出 `(String, Value)`（无 Result 包装），`open` 默认只读——写操作一律走 `create`（旧经验 D40）。
 
-**写入四层**（全部 HKCU）：
-1. `Software\RegisteredApplications` 条目 `"ZedG" → Software\ZedG\Capabilities` —— **系统「默认应用」列表的数据源**，缺了它设置页永远看不到；
-2. `Software\ZedG\Capabilities`：`ApplicationName` / `ApplicationDescription` / `FileAssociations\.<ext> = ZedG.<ext>`；
-3. 每个扩展名的 ProgID（`ZedG.<ext>`：默认值 + `DefaultIcon` + `shell\open\command`）；
-4. `Classes\.<ext>\OpenWithProgids` 挂候选（保留其他程序条目）+ `Classes\Applications\ZedG.exe` 通用键。
+### D39 · 托盘常驻、开机自启动、状态同步（GPUI 原生实现）
 
-**边界**：仍属候选注册 —— 不写 UserChoice、不改 `Classes\<ext>` 默认值，**不改变任何扩展名的打开方式**；覆盖范围 = 关注列表（用户勾选的表达）。移除注册会清理上述全部条目，不影响其他程序。
-
-**实现要点**：`RegisteredApplications` 与 `Capabilities` 不在 `Software\Classes` 下，因此 `registry.rs` 新增了一批 **HKCU 根相对路径** 的通用函数（`set_named_value` / `get_named_value` / `remove_named_value` / `value_names` / `delete_key_tree`），与 Classes 前缀版并存；`windows_registry` 的 `values()` 迭代器直接产出 `(String, Value)`，没有 `Result` 包装（与 `keys()` 不同，容易踩）。
-
-### D39 · 托盘常驻、开机自启动、状态同步策略
-
-**托盘常驻**（tauri `tray-icon` feature）：
-
-- 解析顺序被有意反转：**关闭窗口/Alt+F4 = 隐藏到托盘**（`CloseRequested` 无条件 `prevent_close` + `hide`），自绘标题栏的关闭按钮（`window_close` 命令）同样改为隐藏 —— 任务在后台继续跑；
-- 退出只能通过托盘菜单「退出」（`app.exit(0)`）；busy 时点退出会**拉回主窗口**让用户看到任务进度，而不是静默打断；
-- 旧的「busy 时拦截关闭 → 弹确认框 → confirm_quit」流程整体移除：关闭已不再是退出，确认失去意义；
-- 托盘菜单文案硬编码中文 —— 托盘属系统级 UI，跟随前端语言需要跨层同步，暂缓（TODO）。
-
-**开机自启动**（tauri-plugin-autostart）：
-
-- 状态同步策略：**以系统为准，不存应用配置**。启动时查询插件（读 Windows 启动项），开关切换即调 `enable()/disable()` —— 避免「配置说开、系统说关」的不同步；
-- 插件写入当前用户启动项（HKCU），无需管理员。
-
-**两个实现坑**（同为易错点）：
-- 关闭行为的两处入口（`CloseRequested` 事件与 `window_close` 命令）必须一致，改一处漏一处就会出现「点了 X 进程还在」的假象；
-- 前端的 `onCloseRequested` 监听与 Rust 的 `prevent_close` 会**同时收到**关闭请求，若 Rust 已决定隐藏，前端的确认框逻辑必须移除，否则弹窗与隐藏抢戏。
+- **托盘**（`zwico/tray.rs`，`tray-icon 0.26`）：左键显示主窗口；右键原生菜单「显示主窗口 / 退出」。托盘事件经 `futures::mpsc` 无界通道送入 GPUI 前台任务；`TrayIcon` 放全局（`TrayHolder`）保活。
+- **关窗 = 隐藏到托盘**：标题栏 × 调 `hide_to_tray`；Alt+F4/任务栏关闭由 `on_window_should_close` 拦截并隐藏；`QuitMode::Explicit` 保证 GPUI 不因"窗口关闭"自动退出。隐藏/显示经 Win32 `ShowWindowAsync(SW_HIDE / SW_SHOW)` 在后台线程发出（避免重入 GPUI 消息派发）；显示后调 `window.activate_window()`。
+- **退出**：只有托盘菜单「退出」调 `cx.quit()`；若 `logic::ops::is_busy()` 为真，只把主窗口拉回前台让用户看到进度，不退出。旧的"busy 关窗确认"流程移除（关闭已不是退出）。
+- **开机自启动**（`logic/autostart.rs`）：以系统为准、不存应用配置；`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Zwico` 值 = `"<exe 路径>"`；启动时读、切换即写/删。
+- 托盘菜单文案硬编码中文（系统级 UI，暂缓跟随语言）。
 
 ### D40 · 默认图标目录、PNG 支持与启动自动应用
 
-**默认目录**：`default_icon_dir` 命令按「exe 同级 → 资源目录 → CWD → CWD 父目录」探测 `icon` 文件夹（dev 的 CWD 是 src-tauri，父目录即项目根）。**配置留空 = 跟随默认**（运行时传生效目录，不写回配置）—— 用户清空路径即恢复默认，语义无歧义。
-
-**PNG 支持**：Windows 的 `DefaultIcon` 只认 `.ico/.exe/.dll`，不认裸 PNG。目录里的 `<ext>.png` / `default.png` 会被 `png_to_ico` 包装（PNG **原样**嵌入 ICO 容器 —— Vista+ 支持 PNG 条目，不解码不缩放；尺寸取自 IHDR，1–256，超限拒绝）并缓存到 `app_data\generated-icons\`，关联指向缓存文件。
-
-**启动自动应用**：自定义模式下，应用启动 / 切模式 / 换目录时自动执行一次「应用到全部」（含系统通知刷新）。防死循环：`lastAutoApply` ref 记录 `(channel|目录)` 组合 —— load 完成后 associations 换新引用会让 `applyAll` 重建、effect 依赖它会被反复触发，key 拦截保证同一组合只应用一次。
-
-**边界**：自动应用只写 DefaultIcon（对系统里已存在的关联），不建 ProgID、不碰 UserChoice —— 关联注册（D35）仍只能显式触发。
-
-**实现坑**：`windows_registry` 的 `values()` 迭代器产出 `(String, Value)` **无 Result 包装**（与 `keys()` 一致），但 `open` 默认只读 —— 上一轮的教训在本轮直接复用（所有写走 `create`）。
+- **默认目录**（`paths::default_icon_dir`）：exe 同级 `icon` → CWD `icon` → CWD 父目录 `icon`（dev 的 CWD 是仓库根）。配置留空 = 跟随默认（运行时传生效目录，不写回配置）；`iconDir` 输入的 placeholder 显示默认目录，输入框实际值仍为空（同旧行为）。
+- **PNG 支持**：`icon.rs` 中 `<ext>.png` / `default.png` 原样嵌入 ICO 容器（`iconrender::png_to_ico`，宽高取自 IHDR，1–256）缓存到 `appData\generated-icons\`，关联指向缓存文件。
+- **启动自动应用**：`startup_apply` 开启且自定义模式下，应用启动 / 切模式 / 换目录时自动执行一次「应用到全部」；`last_auto_apply` 记录 `(channel|目录)` 组合防止重扫后死循环（`state::app::maybe_startup_apply`）。边界：只写 DefaultIcon，不建 ProgID、不碰 UserChoice。
 
 ### D41 · 共享 ProgID 的图标串台与独立 ProgID 迁移
 
-**实测暴露**：.yaml 与 .gitignore 的图标互相影响 —— 悬停显示「共享：修改图标会同时影响 gitignore.json」。
+`set_icon` 检测 `Applications\` 前缀（大小写不敏感）→ 图标写到按扩展名独立的 `ZedG.<ext>` ProgID（类型描述 + DefaultIcon + 打开命令），**跳过共享 ProgID 的 DefaultIcon 写入**；`BatchReport.migrated` 记录并在日志提示用户到系统「默认应用」重新设为默认。
 
-**机制**：通过「打开方式 → 始终使用此应用」设置的扩展名，Windows 把
-`UserChoice.ProgId` 统一指向 **`Applications\<exe>`** —— 这个 ProgID 是**跨扩展名共享**的
-（所有走同一 exe 的"打开方式"条目共用），`DefaultIcon` 全局唯一。而 D2 的图标应用写的是
-「实际生效 ProgID」，于是 yaml.ico 被写到了共享 ProgID 上，所有共享扩展名一起变图。
+### D42 · 单实例保护（命名互斥体 + 唤醒）
 
-**修复（图标不再写共享 ProgID）**：`set_icon` 检测 `Applications\` 前缀 → 图标写到
-**按扩展名独立**的 `ZedG.<ext>` ProgID（完整结构：类型描述 + DefaultIcon + 打开命令；
-类型描述写 `"<大写扩展名> 文件"`（如 `JSON 文件`），供资源管理器「类型」列显示 ——
-曾误写成 ProgID 名导致显示 `ZedG.json`，重新应用注册/图标即自动修复存量），
-**完全跳过**对共享 ProgID 的 DefaultIcon 写入；`BatchReport.migrated` 记录这类扩展名，
-apply 汇总提示用户到系统设置重新设为默认。
-
-**生效路径**（Windows 机制决定，无法绕过 UserChoice）：
-- 「打开方式 → 始终」写的 `UserChoice.ProgId = Applications\<exe>` → 图标必然共享（列表里带「共享」标记的条目即此类）；
-- **系统设置页**按 Capabilities 的按扩展名 ProgID 写 UserChoice → `ZedG.<ext>` → 独立图标生效。应用注册（D38）已声明 FileAssociations，迁移路径已铺好。
-- 给用户的操作指引：系统「默认应用」→ 找到 ZedG → 对目标扩展名重新选择（或点"设为默认"批量设置）。
-
-### D42 · 单实例保护（tauri-plugin-single-instance）
-
-**问题**：应用关闭窗口后隐藏到托盘常驻（D39），但 Tauri 默认不限制实例数 ——
-后台常驻时再次双击桌面快捷方式会启动全新进程，任务栏出现多个 Zwico 条目。
-
-**方案**：官方插件 `tauri-plugin-single-instance`。首个实例启动时持有按应用标识
-命名的系统级单实例锁；后续进程在 builder 初始化阶段即检测到锁已被占用，执行回调后
-**直接退出**（不会创建窗口）。回调里复用 `show_main_window()` 把主窗口从托盘拉回
-前台（unminimize + show + set_focus）。
-
-**约束**：
-- 插件**必须第一个注册**（官方要求，晚于其他插件注册时锁初始化会晚于窗口创建）；
-- 插件无面向 JS 的 API，`capabilities/default.json` 无需加权限，也不引入 npm 依赖；
-- 回调收到的 `argv` / `cwd` 暂不使用，后续做「关联文件唤起并打开」时可在此接收参数。
+`zwico/single.rs`：进程启动即 `CreateMutexW("Local\\dev.qoder.rsicon.zwico.instance")`；`ERROR_ALREADY_EXISTS` 时 `FindWindowW(null, "Zwico")` 找已有主窗口并 `ShowWindow(SW_SHOW/SW_RESTORE)` + `SetForegroundWindow`，新进程退出。首个进程持有互斥体句柄直到退出（`OnceLock`）。无 IPC 协议（暂不需要"打开文件唤起"）。
 
 ### D43 · 版本号单一数据源与覆盖安装保护
 
-**版本号**：旧实现是 `api.ts` 硬编码 `APP_VERSION` 常量，注释要求"与三处配置手动同步"，
-0.0.1 → 0.0.2 升版时实际漏改（标题栏与关于页一直显示 0.0.1）。改为：
-1. **运行时 `getVersion()`**（`lib/appVersion.ts`，结果缓存）——读 tauri.conf.json 的
-   version，与 release.yml 打 tag、安装包命名同源，UI 永远等于安装包版本；
-2. 回退值 `__APP_VERSION__` 由 vite 构建期从 package.json 注入（`vite.config.ts` define），
-   仅在无 Tauri 运行时的 dev-mock 浏览器预览中使用。
-现版本号零手动同步；升级仍需改 `tauri.conf.json` + `package.json` + `Cargo.toml`（见 D42 相关流程）。
+- **版本号**：唯一来源 = 根 `Cargo.toml` 的 `[workspace.package].version`；`paths::version()` 返回 `env!("CARGO_PKG_VERSION")`，标题栏/设置页/关于页直接用；`build.rs` 把版本写入 exe 的 VERSIONINFO（`winresource`）。发布流程 = 更新 `.github/workflows/CHANGELOG.md` 的 `## vX.Y.Z` 段落 + 改 workspace version → 提交 → 打同名 tag `vX.Y.Z`。`release.yml` 先校验 tag 与 `cargo metadata` 的 zwico 版本一致，再跑 `cargo test --workspace --locked` 与 `cargo clippy --workspace --all-targets --locked -- -D warnings`，构建 release 后产出 `Zwico-vX.Y.Z.exe` 与 `.sha256`，从 CHANGELOG 提取说明并用 `gh release` 幂等发布（tag 重推时更新说明、覆盖附件）。
+- **覆盖安装保护**：旧的 NSIS 钩子随 Tauri 打包移除；单 exe 发布不再有安装器占用问题（若将来恢复安装包，仍需保留"复制文件前强制结束运行中实例"的钩子）。
 
-**覆盖安装不可用**：本应用关窗即隐藏托盘常驻（D39），覆盖安装时旧实例往往还在运行；
-NSIS 覆写被占用的 `Zwico.exe` 报 `ERROR_SHARING_VIOLATION`，安装中途失败 —— 卸载器
-已被删、新 exe 未写入、旧 exe 还在跑，目录半新半旧。模板自带的 `CheckIfAppIsRunning`
-依赖用户点确认弹窗且只按当前 exe 名查杀，不够可靠。修复：`src-tauri/nsis/hooks.nsh`
-（经 `installerHooks` 接入）在 `NSIS_HOOK_PREINSTALL` / `PREUNINSTALL` 用
-`taskkill /F /T` 强制结束本应用全部进程（含历史二进制名），复制文件前解除文件占用。
+### D44 · GPUI 迁移与 workspace 结构（对齐 WispMusic）
+
+2026-12 将前端从 React/Tauri 整体替换为 GPUI 原生界面，**像素级对齐**旧版设计系统，并重组为与 WispMusic 一致的 workspace：
+
+- 根 `Cargo.toml`（`members = ["src/crates/*"]`、`default-members = ["src/crates/zwico"]`、workspace 依赖统一版本；GPUI 用同一个 `sonorahq/gpui` fork 提交）；`rust-toolchain.toml` 固定 1.100.0；`.cargo/config.toml` 静态 CRT。
+- crates 分层：`zwico`（二进制：入口/快捷键/托盘/单实例/AssetSource）→ `views`（GPUI 视图）→ `state`（`AppState`）→ `logic`（纯逻辑）+ `paths` + `i18n`；`ui` 仅依赖 gpui/serde/image/anyhow。
+- 资源集中 `src/assets/`：`icons/*.svg`（26 个内联图标转文件，`ui::icons::Assets` 实现 `AssetSource`）、`i18n/*.json`、`windows/zwico.ico`（winresource）、`tray.png`、`logo*.svg`。
+- **配置存储从 `localStorage` 改为 `%APPDATA%\dev.qoder.rsicon\config.json`**（旧 WebView 配置不自动迁移；`about.storage` 文案同步更新为 config.json）。读写为原子写（临时文件 + rename）；读取时按视口夹紧面板尺寸；拖动条中间值不落盘，松手/双击复位才写。
+- 移除了 Node/pnpm/Vite/React/Tauri 全部依赖与目录；`CODE_REVIEW.md`（针对旧代码）一并移除。
+- 像素级迁移方法见 D46；原生能力替换见 D47。
+
+### D45 · 后端逻辑优化（GPUI 迁移同期）
+
+1. **枚举缓存（`association.rs`）**：一次遍历内 `LookupCache` 记忆化三类查询——① `owns_prog_id` 规则 3 的 `shell\open\command` 读取（按 ProgID 小写）② DefaultIcon 快照（`has_default_icon` / `current_icon` / `icon_state`，按 ProgID 小写；共享 `Applications\ZedG.exe` 的几十个扩展名只读一次注册表）③ 图标可达性 `Path::exists`（按 DefaultIcon 原始值；`imageres.dll,-102` 只 stat 一次）。`build_association` 原来是"判存在 + 读默认值"两次 `open`，新增 `registry::key_state` 一次打开同时取回；`inspect_extension` 复用同一缓存。
+2. **`bootstrap` 只枚举一次 `Software\Classes`**：`list_associations_with_classes` 复用 `select_channel` 已经读到的子键列表（旧实现枚举两次）。
+3. **`load` 复用已知 Zed 路径**：`ops::load(channel, known_zed)` 在已知路径仍存在时跳过 `detect_zed_path`（旧实现每次重载都扫卸载注册表 + scoop/PATH）；同时修复"手动选择的 Zed 路径在下次重载被检测结果覆盖"的问题（`reload()` 传入当前 `zed_path`）。
+4. **预览管线去 PNG/base64**：GDI 产出的 BGRA 直接构 `RenderImage`（D23），缓存命中返回 `Arc<Rgba>`；前端请求去重（值 → 32px）。
+5. **`scan_ico_count` 序号守卫**：异步结果回来时校验 `ico_scan_seq`，旧目录的结果不会覆盖新目录。
+6. **日志参数翻译修复**：`back.autoChannel` / `back.zedMissing` / `back.autoUseZed` / `back.undoDone` 的参数由 key 预先 `i18n::t`；`actionLabel.*` 同理；修复 `undo_last` 在无快照时返回硬编码中文"没有可撤销的操作"的 bug（改为 `back.noUndo` key）；`short_reason` 未知错误返回 `back.unknownError`。
+7. **预设解析错误 key 化**：`preset.err.{json,shape,format,version}`、`svg.err.{empty,parse,encode,size}`、`toast.icoSaved` 等新 key（旧版是硬编码中文 thrown Error，英文界面会中英混杂）。
+8. **DTO/协议层移除**：不再序列化 `AssociationDto` 等结构跨 IPC；`logic` 直接返回 `FileAssociation` / `LogLine` / `UndoStatus` 等结构体。`serde` 仅用于 `config.json` / `undo.json` / 预设 / 主题/语言枚举。
+9. **原生能力去插件**：rfd 取代 tauri-plugin-dialog（同样的原生对话框 + 标题/过滤器）；GPUI 剪贴板取代 plugin-clipboard-manager；`tray-icon` 直接使用；自启动直写注册表；单实例用互斥体（D47）。
+
+### D46 · 像素级迁移方法与验证
+
+- 颜色：`styles.css` 的 CSS 变量逐值转成 `Theme` 的 `Rgb/Rgba`（`rgba(...)` 的 alpha 按 0.14→0x24、0.45→0x73、0.62→0x9e 等换算）；组件只从 `cx.theme()` 取色。
+- 排版与间距：字号 / 行高 / padding / gap / 圆角 / 边框宽度全部按 CSS 原值写入（`metrics.rs` 存公共常量）；根视图统一 `Segoe UI` 13px、行高 1.33（≈ normal），等宽 `Cascadia Mono`；中文由 DirectWrite 系统回退到微软雅黑。
+- 布局映射：CSS grid/`position:fixed` → GPUI flex + 根容器相对定位的绝对浮层；`box-shadow: inset 3px 0 0 accent` → 选中行左侧 3px 强调条；`::after` 伪元素拖拽条 → 子元素 + `group_hover`；开关、单选、复选框用等价几何自绘。
+- 滚动条：`ui/scrollbar.rs` 自绘（9px 轨道内 5px 圆角滑块，`stroke_strong`），覆盖列表 / 内容区 / 设置页 / 日志；滚动时由 `on_scroll` 触发 `refresh_windows` 重绘。
+- 响应式：断点 1080 / 900 / 620 与 CSS 媒体查询一一对应（内边距、单列布局、侧栏宽度、隐藏拖拽条与标题栏副标题、设置页栏目竖排等）。
+- 验证方式：迁移期间用旧 React 版（浏览器 dev-mock）与 GPUI 版逐屏截图对比（`target/` 下脚本，未入库）；并用鼠标/键盘自动化覆盖下拉、右键菜单、确认框、SVG 对话框、搜索输入、快捷键、拖拽条、隐藏到托盘与单实例唤醒、最大化/还原、浅色主题、780×560 窄窗口。差异项记录在 §5。
+
+### D47 · 原生能力替换清单（Tauri 插件 → 直接依赖 / Win32）
+
+| 旧（Tauri 插件） | 新（GPUI 版） |
+|---|---|
+| tauri-plugin-dialog | `rfd 0.15`（`state::ops_impl` 后台线程调用；标题/过滤器来自 i18n） |
+| tauri-plugin-clipboard-manager | GPUI `cx.write_to_clipboard(ClipboardItem::new_string(..))` |
+| tauri-plugin-autostart | `logic/autostart.rs`（HKCU Run 项，`registry::*_named_value`） |
+| tauri-plugin-single-instance | `zwico/single.rs` 命名互斥体 + `FindWindowW` 唤醒 |
+| tray-icon feature | `tray-icon 0.26` + `Menu`/`MenuEvent`/`TrayIconEvent` + 无界通道 |
+| WebView 窗口 API | `Window::minimize_window / zoom_window / activate_window` + `state::window` 的 Win32 隐藏/显示 |
+| WebView 的 `navigator.language` | `GetUserDefaultUILanguage` 主语言判断 |
+| JS `Date.toLocaleString` 等 | `logic/clock.rs`（Win32 `GetLocalTime` / `FileTimeToSystemTime` / `SystemTimeToTzSpecificLocalTime`） |
+| Canvas 光栅化 SVG | `resvg 0.49`（D24） |
+| 资源 `app-icon.png`/`icons/` | winresource（`src/assets/windows/zwico.ico`，版本资源） |
+
+### D48 · `unsafe` 审批清单与托盘/弹层约定
+
+- 允许 `unsafe` 的模块（每处带 `// SAFETY：`）：`logic/refresh.rs`、`logic/iconrender.rs`、`logic/clock.rs`、`state/window.rs`（隐藏/显示 + `disable_maximize` 改窗口样式 + 单实例唤醒）、`zwico/single.rs`。其他模块出现 `unsafe` 需先更新本表。
+- 自绘浮层（右键菜单、下拉、对话框遮罩、提示条）必须 `occlude` 或 `stop_propagation`，否则点击会穿透到下方控件（实测：未 `occlude` 的下拉遮罩点击"关闭"的同时点中了下面的"自定义图标目录"单选卡）。
+- 行列表不用虚拟化（旧 HTML 也是整表 DOM；≤500 行 GPUI 每帧渲染无压力），换得与旧版完全一致的布局/右键/悬停行为（曾试 `uniform_list`：行宽不随侧栏拉伸，标签无法右对齐）。
+- 图标子元素与行主区都带 tooltip 时嵌套 tooltip 可用（子级命中优先）。
 
 ---
 
@@ -445,24 +302,24 @@ NSIS 覆写被占用的 `Zwico.exe` 报 `ERROR_SHARING_VIOLATION`，安装中途
 
 | 限制 | 影响 | 位置 |
 |---|---|---|
-| `bundle.active = false` | 只产出 exe，不出 msi/nsis 安装包 | `tauri.conf.json` |
-| exe 图标已替换为新 logo | 2026-10-12 由 `public/logo.svg` 光栅化重生成；再次换图后跑 `pnpm tauri icon app-icon.png` | `app-icon.png` |
-| **界面交互未做真机验证** | 类型检查/构建/测试/类名校验均通过，但视觉与手感（无边框标题栏、拖拽、图标预览、SVG 工具）需跑一次 `pnpm tauri dev` 确认 | 2026-10-12 |
-| 无边框窗口的拖拽与最大化未实测 | 依据 tao 源码确认保留 `WS_SIZEBOX`（可缩放），但实际手感与 DWM 阴影/圆角需真机确认 | D22 |
-| 图标预览在高 DPI 下未验证 | 固定取 16×16；缩放比 >100% 时系统可能会选更大的图标源 | D23 |
-| 忙碌态与关窗确认未真机验证 | 需一次真实写入才能触发 | 需用户操作一次 |
-| 日志面板"复制/清空"未真机点验 | 自动化合成点击在该区域打不中 | `LogPanel.tsx` |
-| 双仓库逻辑同步已失效 | 五个模块出现分叉，不再可整文件复制 | D18 / §6 待决 2 |
-| `csp` 仍为 null | 未启用内容安全策略（需能真机验证 IPC 放行后再开，否则可能白屏） | `tauri.conf.json` |
-| 共享 ProgID 无法逐项隔离 | 仍按 D3 只做提示 + 影响面量化 | D3 / D20 |
+| 无安装包 | 只产 `Zwico.exe`；`release.yml` 直接上传 exe | CI |
+| 工具提示位置 | GPUI 内置 tooltip 贴指针显示并自动翻转，不是旧版"相对元素居中在上方" | `ui/tooltip.rs` |
+| 滚动条不可拖拽 | 自绘滚动条仅显示位置（滚轮/触控板可用）；旧 HTML 可拖 | `ui/scrollbar.rs` |
+| 托盘菜单硬编码中文 | 不随界面语言切换 | `zwico/tray.rs` |
+| 共享 ProgID 无法逐项隔离 | 仍按 D3/D41 提示 + 迁移 | D41 |
+| 旧版 localStorage 配置不迁移 | 首次启动为默认配置 | D44 |
+| 真机写操作回归未做 | 为避免改动本机真实关联，未执行应用/恢复/撤销/应用注册/自启动切换的实测；这些路径由单测（预设/配置/SVG ICO/守卫）与只读路径真机验证覆盖，需用户在安全环境点验 | 验证待办 |
+| titlebar 右键 | `HTCAPTION` 区域右键可能弹出系统窗口菜单（旧版无） | D22 |
+| 不支持最大化 | 按用户要求移除最大化控件并去掉 `WS_MAXIMIZEBOX`；Win+Up/贴靠等系统快捷键不再能最大化该窗口 | D22 |
+| 高 DPI 图标预览 | 固定按 32px 提取；>100% 缩放下系统可能选更大图标源 | D23 |
+| 无自动更新 | 同旧版 | — |
 
 ---
 
 ## 6. 待决问题
 
-1. `icon/md.ico` 的用途（旧仓库遗留）——Tauri 版已有自己的占位图标，问题只剩"要不要把旧样例目录迁过来"。
-2. **单一来源必须落地**：五个模块已分叉（D18），建议抽 `crates/rsicon-core` 让两套 UI 共用；落地前不要并行修改两边的同名模块。
-3. 命名统一：`productName`（`zed-file-assoc-gui`）≠ 目录名 `RsIcon-tauri` ≠ cargo 包名 `rsicon-tauri` ≠ 窗口标题，要一次定。
-4. `bundle.active=false` 下没有安装包产物；若要分发需一并决定是否启用 NSIS 与代码签名。
-5. 启用 CSP 的时机：需同时放行 Tauri IPC（`ipc:` / `http://ipc.localhost`）与内联样式，建议在能真机验证时一次做完，避免白屏。
-
+1. 是否恢复安装包（NSIS / cargo-packager）与代码签名；恢复时需带回"覆盖安装前结束运行中实例"钩子（D43）。
+2. 自绘 tooltip 是否改为"相对元素居中 + 上下翻转"以完全对齐旧版位置（当前用 GPUI 内置机制）。
+3. 自绘滚动条是否支持拖拽滑块与悬停变亮（`text_weak`）。
+4. 托盘菜单与 `prog_id_description` 是否跟随界面语言（需要跨层同步 i18n 到系统级 UI）。
+5. `icon/` 样例目录（本机数据）是否入库或移到示例目录。

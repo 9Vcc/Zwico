@@ -1,19 +1,18 @@
 name: Release
 
-# 打 tag 触发自动化发布：构建 NSIS 安装包并发布到 GitHub Release。
-# 版本号唯一来源是 src-tauri/tauri.conf.json 的 version —— 发布流程：
-#   1. 改 tauri.conf.json 的 version（如 0.0.2）
-#   2. 提交后打同名 tag：git tag v0.0.2 && git push origin v0.0.2
-# tauri-action 用 v__VERSION__ 占位符取该 version 创建 Release，
-# 因此 tag 与应用版本天然对齐（tag 打错版本时 Release 会落在错误 tag 上，
-# 属于应删 tag 重来的情况 —— 见下方 concurrency 说明）。
+# 推 v* 标签触发：校验版本 → 测试 + clippy → 构建 release exe → 发布 GitHub Release。
+# 版本号唯一来源是根 Cargo.toml 的 [workspace.package].version，tag 必须与之对应：
+#   1. 更新 .github/workflows/CHANGELOG.md（把「未发布」改成 `## vX.Y.Z` 段落）
+#   2. 改根 Cargo.toml 的 version 为 X.Y.Z（构建时同步 Cargo.lock）
+#   3. 提交后打同名标签：git tag vX.Y.Z && git push origin vX.Y.Z
+# 流水线第一步校验 tag 与 Cargo.toml 版本一致，不一致直接失败，避免发布错版本。
+# 同一 tag 重推是幂等的：已存在 Release 时更新说明并覆盖附件。
 on:
   push:
     tags:
       - "v*"
 
-# 同一个 tag 只允许一条流水线在跑：tag 被删除重推时 GitHub 会为每次 ref
-# 变更各起一条 run，它们会并发抢建同一个 Release —— 直接取消旧的那条。
+# 同一个 tag 只允许一条流水线在跑：tag 被删除重推时取消旧的那条。
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: true
@@ -21,9 +20,14 @@ concurrency:
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
 jobs:
   release:
     runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -32,34 +36,79 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 12.11.2
-
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: clippy
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: .
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      # 版本校验：tag（如 v0.0.5）必须等于 workspace 版本（zwico 包的 version）
+      - name: Check tag matches version
+        shell: pwsh
+        run: |
+          $json = (cargo metadata --no-deps --format-version 1) -join "`n"
+          $meta = $json | ConvertFrom-Json
+          $pkg = $meta.packages | Where-Object { $_.name -eq "zwico" } | Select-Object -First 1
+          if (-not $pkg) { throw "cargo metadata 中找不到 zwico 包" }
+          $expected = "v$($pkg.version)"
+          if ($env:GITHUB_REF_NAME -ne $expected) {
+            throw "tag $env:GITHUB_REF_NAME 与 Cargo.toml 的版本不一致（期望 $expected）——请先改 Cargo.toml 的 [workspace.package].version 并提交"
+          }
+          "VERSION=$($pkg.version)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "发布版本：$($pkg.version)"
 
-      # 构建并发布：自动创建 GitHub Release（tag = v<conf.version>），
-      # 上传 NSIS 安装包（Zwico_<version>_x64-setup.exe）等产物。
-      # 未配置 updater 签名密钥 —— 需要应用内自动更新时的扩展路径
-      # （TAURI_SIGNING_PRIVATE_KEY + tauri-plugin-updater）见 README/说明。
-      - name: Build and Release
-        uses: tauri-apps/tauri-action@v0
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Build release
+        run: cargo build --release --locked
+
+      # 产物统一命名并生成 sha256；gh release upload 用文件名作为附件名
+      - name: Stage artifacts
+        shell: pwsh
+        run: |
+          $src = "target/release/Zwico.exe"
+          if (-not (Test-Path $src)) { throw "缺少构建产物：$src" }
+          $name = "Zwico-v$env:VERSION.exe"
+          $exe = Join-Path "target/release" $name
+          Copy-Item $src $exe -Force
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name" | Out-File -FilePath "$exe.sha256" -Encoding ascii
+          Get-ChildItem "target/release/Zwico-v$env:VERSION.*" | Format-Table Name, Length
+
+      # 更新说明取 .github/workflows/CHANGELOG.md 的版本段落（优先精确版本，其次「未发布」）
+      - name: Extract release notes
+        shell: pwsh
+        run: |
+          node --input-type=module -e "const m = await import('./scripts/changelog-notes.mjs'); const fs = await import('node:fs/promises'); const notes = await m.readChangelogNotes('.github/workflows/CHANGELOG.md', process.env.GITHUB_REF_NAME); await fs.writeFile('target/release-notes.md', notes || '（未提供更新说明，见 .github/workflows/CHANGELOG.md）', 'utf8');"
+          if (-not (Test-Path target/release-notes.md)) { throw "生成 target/release-notes.md 失败" }
+          Get-Content target/release-notes.md -TotalCount 5
+
+      - name: Publish GitHub release
+        shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: v__VERSION__
-          releaseName: "Zwico v__VERSION__"
-          releaseBody: "See the assets below to download and install this version."
-          releaseDraft: false
-          prerelease: false
-          args: --verbose
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $assets = @(
+            "target/release/Zwico-v$env:VERSION.exe",
+            "target/release/Zwico-v$env:VERSION.exe.sha256"
+          )
+          foreach ($f in $assets) {
+            if (-not (Test-Path $f)) { throw "缺少发布产物：$f" }
+          }
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release edit $tag --title "Zwico $tag" --notes-file target/release-notes.md
+            gh release upload $tag @assets --clobber
+          } else {
+            gh release create $tag --title "Zwico $tag" --notes-file target/release-notes.md @assets
+          }
+          if ($LASTEXITCODE -ne 0) { throw "GitHub Release 发布失败" }

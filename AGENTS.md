@@ -1,4 +1,4 @@
-# AGENTS.md — 协作与操作规范（Tauri 版）
+# AGENTS.md — 协作与操作规范（GPUI 版）
 
 给在这个仓库里干活的 AI / 开发者。设计**为什么**见 `DESIGN.md`，**东西在哪**见 `PROJECT_MAP.md`，用法见 `README.md`。
 
@@ -6,68 +6,81 @@
 
 ## 1. 项目速览
 
-`rsicon-tauri`：Zed 文件关联图标管理工具的 Tauri 版。前端 React 19 + TS + Vite；后端 Tauri 2 + 从 egui 版原样复用的五个纯逻辑模块（`registry`/`zed`/`association`/`icon`/`refresh`）。只动 HKCU，无需管理员，产物单 exe（`bundle.active=false`，不出安装包）。
+`Zwico`：Zed 文件关联图标管理工具，Windows 专用。技术栈：Rust 1.100（edition 2024）+ GPUI（`sonorahq/gpui` fork，提交固定在根 `Cargo.toml` 的 `[workspace.dependencies]`）。Cargo workspace，目录结构对齐 WispMusic：
 
-环境（本机实测）：rustc/cargo 1.98 · node v26 · pnpm 12 · Tauri CLI 2.12 · WebView2 154（Win11 自带）。
-**平台限定 Windows**：注册表调用与 `refresh.rs` 的 windows crate 无法在 Linux/macOS 编译验证。
+```text
+src/crates/
+  zwico   二进制：入口 / 快捷键绑定 / 托盘 / 单实例 / 资源源
+  views   GPUI 视图：titlebar / sidebar / content(卡片) / settings / log_panel / dialogs / overlays / root
+  state   AppState 实体：配置、异步编排、动作、窗口控制
+  ui      设计系统与通用控件：theme / button / switch / pill / card / input / tooltip / toast / spinner / scrollbar / icons
+  logic   纯逻辑核心（不依赖 GPUI）：registry / zed / association / icon / iconrender / register / refresh / undo / + ops / autostart / presets / svg_ico / icon_info / clock / text
+  i18n    中英字典、语言探测、t()/tf()/t_encoded()
+  paths   应用数据目录、默认图标目录、版本号
+src/assets/   内嵌资源（icons/*.svg、i18n/*.json、windows/zwico.ico、tray.png、logo*）
+```
+
+只写 HKCU，无需管理员；无 WebView、无 Node 依赖。
 
 ---
 
-## 2. 命令（均已跑通）
+## 2. 命令
 
 ```bash
-pnpm install
-pnpm build                        # tsc 类型检查 + vite 构建（改前端先跑这个）
-pnpm tauri dev                    # 开发窗口（vite 热重载；注意可能残留孤儿进程）
-pnpm tauri build --debug          # 可独立运行的 debug exe
-pnpm tauri build                  # release exe（体积优先 profile）
-cd src-tauri && cargo test        # 17 个用例（zed / icon / association / lib），当前全绿
-cd src-tauri && cargo clippy --all-targets
+cargo run                                # 开发运行
+cargo build                              # 调试构建（target/debug/Zwico.exe）
+cargo build --release                    # 发布构建（体积优先 + 静态 CRT，单 exe）
+cargo test --workspace                   # 单元测试（logic 53 / state 4 / i18n 2）
+cargo clippy --workspace --all-targets   # 静态检查（保持零告警）
 ```
 
-界面调试：`pnpm dev` 后直接用浏览器打开 `http://localhost:1420` 就能看到带假数据的界面（`src/dev-mock.ts` 仅在 DEV 且检测不到 Tauri 运行时时生效），支持 `?theme=light`、`?log=collapsed`、`?sidebar=360` 切换形态。真实行为仍需 `pnpm tauri dev`。
+**发布流程**（`.github/workflows/release.yml` 按 tag 触发）：把 `.github/workflows/CHANGELOG.md` 的「未发布」改成 `## vX.Y.Z` 段落 → 改根 `Cargo.toml` 的 `[workspace.package].version`（构建同步 `Cargo.lock`）→ 提交后打同名 tag `git tag vX.Y.Z && git push origin vX.Y.Z`。CI 会校验 tag 与 `cargo metadata` 的 zwico 版本一致（不一致直接失败），再跑测试与 clippy，构建并上传 `Zwico-vX.Y.Z.exe` + `.sha256`；tag 重推幂等。不要手动改 Release 附件，改 tag/重推即可。
 
-自查脚本（放在 `target/` 下，未入库、`cargo clean` 会丢，需要时几分钟重写）：
-- `target/ui-check/check-classes.mjs`——比对「组件用到的类名 ↔ `styles.css` 定义」与 CSS 变量，能查出类名拼写错误。
-- 旧的 `target/ui-preview/shot.ps1` 截图脚本已随 UI 重构弃用（依赖旧版 DOM 结构）。
+界面自查：`cargo run` 后人工点验（无法在无头环境验证）。临时截图脚本曾放在仓库外，不入库。
+单元测试中的 `iconrender` / `association` / `zed` 用例会读取本机注册表或系统图标（存在则验证、不存在不失败），不要在测试里执行**写操作**。
 
 ---
 
 ## 3. 硬约束（违反即错误）
 
-1. **只写 `HKCU\Software\Classes`**。禁 HKLM / HKCR / 提权（不要加 manifest、不要 `requestedExecutionLevel`）。
-2. **绝不写 `FileExts\<扩展名>\UserChoice`**（只读，`association.rs:107`）。Windows 对该键有保护，写了要么失败要么破坏用户的默认应用设置。
-3. **注册表路径一律相对路径**，拼 `Software\Classes` 前缀只能发生在 `registry.rs:39`。已批准的例外只有 `zed.rs:143`（卸载表）与 `association.rs:107`（`FileExts`），新增例外要记入 DESIGN.md。
-4. **注册表/耗时操作必须 async + `spawn_blocking`**：统一走 `lib.rs::blocking()`，它同时统一处理 join 失败。同步命令跑在 Tauri 主线程会冻结窗口；前端 `invoke` 本身是异步的，不会阻塞渲染。
-5. **`restart_explorer` 与 `delete_key` 是破坏性/可见副作用操作**：只能由用户显式触发且必须经过确认对话框（`App.tsx:765` `DIALOG_TEXT`）。禁止出现在任何"自动流程""启动即执行""测试用例"里。
-6. **不按单一安装形态收窄逻辑**：安装器（`Zed.py`）/「打开方式」（`Applications\ZedG.exe`）/ 系统命名（`md_auto_file`）都要覆盖；自定义图标缺失要**回退并说明**，不要静默跳过或整批失败。
-7. **新增系统能力要改三处**：`src-tauri/Cargo.toml` 依赖、`lib.rs` builder 插件注册、`capabilities/default.json` 权限——少一处只在运行时才报错。
-8. **改前端后必须重新 `pnpm tauri build`**（dist 在编译期嵌入 exe）；`pnpm tauri dev` 不受影响。
-9. **busy 只能经 `BusyGuard` 置位**（RAII，`Drop` 时复位）。不要手写 `store(true/false)`——异常路径（`?` 提前返回、任务 panic）会漏掉复位，此后窗口将永远关不掉。只读命令不置 busy。
-10. **用户可见的信息必须经返回值或事件送到前端**：release 隐藏控制台，`println!` 只是 debug 手段。回退、跳过、失败明细都要出现在日志面板里（`LogLineDto` 的 `level` 分 info/warn/error）。
-12. **关联注册（`register.rs`）是唯一会改变「打开方式」的功能**：只能由用户在设置页显式触发并经过确认对话框，禁止进入自动流程/启动流程/测试用例；扩展名已指向其他程序时必须跳过并报告，不得覆盖（见 DESIGN D35）。
-11. **一切用户可见文案必须走 i18n**：前端用 `t("key", [参数])`，字典在 `src/lib/i18n.ts`（中英各一份，条目数必须一致）；后端**只返回 key**（`LogLineDto{key,params,level}` 或 `text::encoded(key, &[参数])`），不得再返回中文。改完跑 `target/ui-check/check-i18n.py` 校验引用与字典一致。
+1. **文件关联只写 `HKCU\Software\Classes`**。禁 HKLM / HKCR / 提权（不要加 manifest、不要 `requestedExecutionLevel`）。已批准的其他 HKCU 写入点仅限：
+   - `Software\Microsoft\Windows\CurrentVersion\Run`（开机自启动，`logic/src/autostart.rs`）；
+   - `Software\RegisteredApplications` 与 `Software\ZedG\Capabilities`（应用注册，`logic/src/register.rs`，仅 ZedG 通道、用户显式触发）；
+   - `%APPDATA%\dev.qoder.rsicon\` 下的 `config.json` / `undo.json` / `generated-icons\`（`paths`）。
+2. **绝不写 `FileExts\<扩展名>\UserChoice`**（只读，`logic/src/association.rs::read_user_choice`）。Windows 对该键有完整性保护，写了要么失败要么破坏用户的默认应用设置。
+3. **注册表路径一律相对路径**：`Software\Classes` 前缀的拼接只发生在 `logic/src/registry.rs::full_path`；已批准的例外：`zed.rs`（卸载表 `UNINSTALL_KEY`）、`association.rs`（`FileExts`）、`registry.rs` 的 HKCU 根相对函数（`set_named_value` 等，供 autostart / 应用注册使用）。新增例外要记入 DESIGN.md。
+4. **耗时/阻塞操作必须在后台执行器里跑**：所有注册表 / 文件系统 / 原生对话框 / 批量写入经 `state/src/ops_impl.rs` 用 `cx.background_spawn(...)` 调度；禁止在 GPUI 主线程同步执行。视图层（`views`）不得直接调用 `logic` 的写操作或对话框，只能通过 `Entity<AppState>` 的动作方法。
+5. **`restart_explorer` 与 `delete_key` 是破坏性/可见副作用操作**：只能由用户显式触发且必须经过确认对话框（`state::DialogKind` + `views::dialogs`）。禁止出现在任何"自动流程""启动即执行""测试用例"里。
+6. **不按单一安装形态收窄逻辑**：安装器（`Zed.<ext>`）/「打开方式」（`Applications\ZedG.exe`）/ 系统命名（`md_auto_file`）都要覆盖；自定义图标缺失要**回退并说明**（回退清单进日志），不要静默跳过或整批失败。共享 ProgID（`Applications\*`）不得写 DefaultIcon，迁移到独立 ProgID 并在日志提示（D41）。
+7. **busy 只能经 `logic::ops::BusyGuard` 置位**（RAII，`Drop` 时复位）。只读操作不置 busy（只读命令不阻塞退出/隐藏）。
+8. **用户可见的信息必须经状态/日志/提示送到界面**：release 隐藏控制台，`println!` 只是调试手段。回退、跳过、失败明细都要出现在日志面板（`LogLine` 的 `level` 分 info/warn/error）或浮层提示里。
+9. **关联注册（`register.rs`）是唯一会改变「打开方式」的功能**：只能由用户在设置页显式触发并经过确认对话框 / 明确按钮，禁止进入自动流程 / 启动流程 / 测试用例；扩展名已指向其他程序时必须跳过并报告，不得覆盖（DESIGN D35）。**应用注册（D38）只做候选注册，不写 UserChoice、不改扩展名默认值**。
+10. **一切用户可见文案必须走 i18n**：字典在 `src/assets/i18n/{zh,en}.json`（两份键集必须一致，有单测）；后端日志/错误只返回 key（`logic::text::encoded(key, &[参数])`，或直接 `"back.xxx"` key），界面用 `i18n::t / tf / t_encoded / render` 还原。新增文案两份字典都要加（当前 434 条）。
+11. **`unsafe` 只允许出现在已批准的模块**：`logic/src/refresh.rs`（SHChangeNotify）、`logic/src/iconrender.rs`（GDI/Shell 取图标）、`logic/src/clock.rs`（Win32 时间 API）、`state/src/window.rs`（ShowWindowAsync / FindWindowW 等）、`zwico/src/single.rs`（命名互斥体）。每处调用点都要配 `// SAFETY：` 说明；新增 unsafe 模块要记入 DESIGN.md。
+12. **系统托盘**是唯一的退出入口（`zwico/src/tray.rs`）；关窗（标题栏 × / Alt+F4）只能「隐藏到托盘」。busy 时托盘「退出」只把窗口拉回前台，不退出。托盘菜单文案硬编码中文（系统级 UI，暂不跟 i18n，沿用旧决定）。
 
 ---
 
 ## 4. 代码风格
 
-**Rust 侧（沿用 egui 版约定）：**
+**Rust 侧：**
 
-- 中文注释、模块 `//!` 头说明职责与系统机制；**`unsafe` 只允许出现在两处**：`refresh.rs`（SHChangeNotify）与 `iconrender.rs`（GDI/Shell 取图标），每处调用点都要配 `// SAFETY：` 说明。
-- `anyhow::Result`；底层错误用 `reg_error`（`registry.rs:48`）带完整键路径；批量"失败不中断 + 末尾汇总"（`icon.rs:204`）。
-- 模块层 `println!` 带前缀 `[关联]` `[图标]` `[批量]` `[刷新]` `[警告]`；**用户可见日志走命令返回值或 `progress` 事件**，由前端渲染。别在前端不可见的地方静默吞错。
-- 纯函数测试放被测文件底部；依赖本机注册表的用例写成"存在则验证、不存在不失败"（`zed.rs:299`）。
-- DTO 一律 `#[serde(rename_all = "camelCase")]`，前端 `api.ts` 类型与之逐字段对应。
+- 中文注释；模块顶部 `//!` 说明职责与系统机制；不写复述代码的注释。
+- `anyhow::Result` 用于底层逻辑；跨层错误用 `logic::text::encoded`（带 i18n key 的字符串），界面用 `i18n::t_encoded` 还原。
+- 纯函数测试放被测文件底部；依赖本机注册表的用例写成"存在则验证、不存在不失败"。
+- 数据在 crate 间直接传递 Rust 结构体（无 serde 协议层）；仅 `config.json` / `undo.json` / 预设文件走 `serde`。需要存 JSON 的结构体用 `#[serde(rename_all = "camelCase")]`。
 
-**前端侧（分层见 DESIGN D21）：**
+**GPUI / 前端侧：**
 
-- **状态只存在于 `hooks/useAppStore.ts` 一处**；组件一律"props 进、回调出"，不在组件里 `invoke`、读注册表或碰文件系统。
-- 纯函数（解析、格式化、校验）放 `src/lib/`，便于复用与测试；不要塞进组件。
-- 颜色一律走 CSS 变量（`styles.css` 深 / 浅两套），**禁止内联硬编码颜色**；语义色按 `-soft` / `-border` 成对使用；禁用态给显式实色（DESIGN D14 的两次踩坑）。
-- 所有可交互控件配 `title` 悬停说明；异步动作必须有"忙碌 + 结果"反馈，失败一律经 `fail()`（浮层提示 + 错误日志同时落地）。
-- 新增界面文案用中文；时间格式化统一走 `lib/iconInfo.ts`。
-- 协议改动同步三处：`api.ts` 的类型与封装、`lib.rs` 的 command、DESIGN/PROJECT_MAP 的相关条目。
+- **状态只存在于 `state::AppState` 一处**；`views` 只读状态、通过 `app.update(cx, |app, cx| app.method(cx))` 触发动作；`ui` 不依赖 `state`/`logic`。
+- 颜色一律走 `ui::Theme`（`cx.theme()`，深/浅两套），禁止在视图里写死颜色；`rgba(0x00000000)` 仅作透明占位。语义色按 `-soft` / `-border` 成对使用；禁用态给显式实色（DESIGN D14）。字号、间距、圆角对齐 `src/styles.css` 迁移来的数值（见 DESIGN D44）。
+- 所有可交互控件配自绘 tooltip（`ui::tooltip::Tip` / `Button::tooltip`），不用原生 title。
+- 异步动作必须有「忙碌 + 结果」反馈：`busy` 驱动进度条与全禁用，失败一律 `fail_encoded()`（浮层提示 + 错误日志同时落地），成功 `succeed()`。
+- 自绘浮层（右键菜单 / 下拉 / 对话框遮罩 / 提示条）必须 `.occlude()` 或阻止事件传播，避免点击穿透。
+- SVG 图标放 `src/assets/icons/*.svg` 并在 `ui/src/icons.rs` 注册常量；`svg().path(icons::XXX)` 着色用 `.text_color(...)`（不继承父级 hover 色，需显式设置）。
+- 窗口关闭/隐藏：视图只调用 `state::window::hide_to_tray`；开窗时 `main.rs` 注册 `on_window_should_close` 拦截。
+- 布局尺寸的边界约束在 `state/src/config.rs`（`clamp_sidebar_width` / `clamp_log_height`），所有拖拽与窗口 resize 都必须经过；`lib/layout.ts` 的数值已迁入 `ui/src/metrics.rs`。
+- i18n 的 `t` / `tf` 的参数替换会自动递归翻译内嵌的编码错误串；日志参数里不要塞未翻译的 key。
 
 ---
 
@@ -75,59 +88,69 @@ cd src-tauri && cargo clippy --all-targets
 
 | 需求 | 落点 |
 |---|---|
-| 新增 Zed 通道 | `zed.rs` 的 `Channel` 枚举 + 五个属性方法 + `as_key`/`from_key` + `tests::channel_key_roundtrip` + `api.ts` 的 `CHANNELS` |
-| 新注册表操作语义 | `registry.rs` 加函数，别在调用方直接 `CURRENT_USER` |
-| 关联枚举规则调整 | `association.rs::list_associations`（双源合并）与 `zed.rs::owns_prog_id`（归属三规则） |
-| 新图标模式 / 改映射表 | `icon.rs` 的 `IconMode` + `resolve_icon_value` + `api.ts` 的 `MODES` + `components/IconSettingsCard.tsx` |
-| 新系统图标映射 | `icon.rs::system_icon_for` 的 match 分支 + `tests::system_icon_mapping` 断言 |
-| 新的图标状态判定 | `icon.rs::inspect_icon_value` + `components/AssociationList.tsx` 的标签渲染 |
-| 新的刷新强度 / 缓存路径 | `refresh.rs` + `components/ActionCards.tsx::MaintenanceCard` + `refresh_explorer` 返回的日志行 |
-| 图标预览的渲染细节 | `iconrender.rs`（GDI 链 + PNG 编码）；PNG/zlib/base64 都是纯函数，改完跑 `cargo test iconrender` |
-| SVG → ICO 相关 | `lib/ico.ts`（光栅化与容器打包）+ `hooks/useSvgIco.ts`；改容器结构后**必须**跑 `ico_container_is_readable_by_system` |
-| 窗口控制 / 标题栏 | `lib.rs` 的 `window_*` 命令 + `components/TitleBar.tsx`；关闭务必用 `window_close`（保留关窗拦截） |
-| 面板尺寸与拖拽边界 | `lib/layout.ts`（所有拖拽与窗口 resize 都要经过 clamp） |
-| 新命令 / 新事件 | `lib.rs`（模式：async + `blocking()` + camelCase DTO），`api.ts` 加封装；涉及新插件先看 §3.7 |
-| 界面样式 | `styles.css`（变量优先）+ 对应组件 |
-| 界面结构 / 状态 / 流程 | 状态与流程改 `hooks/useAppStore.ts`；纯展示改 `components/*`；布局与快捷键改 `App.tsx` |
-| 新的可撤销写操作 | 参考 `apply_icons`：写前 `capture_snapshot` → 写 → `save_undo`（新写入路径要自己接上） |
+| 新增 Zed 通道 | `logic/src/zed.rs` 的 `Channel` 枚举 + 属性方法 + `tests::channel_key_roundtrip` + `views` 标题栏选项（`CHANNELS` 用 `Channel::ALL` 自动覆盖）+ i18n `channel.*` |
+| 新注册表操作语义 | `logic/src/registry.rs` 加函数，别在调用方直接 `CURRENT_USER` |
+| 关联枚举规则调整 | `logic/src/association.rs::list_associations_with_classes`（缓存结构 `LookupCache`）与 `zed.rs::owns_prog_id`（归属三规则） |
+| 新图标模式 / 改映射表 | `logic/src/icon.rs` 的 `IconMode` + `resolve_icon_value` + `logic/src/icon_info.rs` + `views/src/content.rs` 的 `MODES` + i18n `mode.*` |
+| 新系统图标映射 | `logic/src/icon.rs::system_icon_for` 的 match 分支 + `tests::system_icon_mapping` 断言 |
+| 新的图标状态判定 | `logic/src/icon.rs::inspect_icon_value` + `views/src/sidebar.rs` 的标签渲染 |
+| 新的刷新强度 / 缓存路径 | `logic/src/refresh.rs` + `state::ops_impl::run_refresh` + `views/src/content.rs::render_maintenance_card` |
+| 图标预览的渲染细节 | `logic/src/iconrender.rs`（GDI 链 → BGRA，直接交 `ui::image::image_from_bgra` 上传纹理）；改完跑 `cargo test iconrender` |
+| SVG → ICO 相关 | `logic/src/svg_ico.rs`（resvg 光栅化 + `pack_ico`）+ `state::ops_impl` 的 `pick_svg/convert_svg/save_ico` + `views/src/dialogs.rs`；改容器结构后**必须**跑 `svg_ico::tests::generated_ico_is_readable_by_system` |
+| 窗口控制 / 标题栏 | `views/src/titlebar.rs` + `state/src/window.rs`；按钮只有最小化 / 关闭；关闭务必走「隐藏到托盘」（`hide_to_tray`），不要 `remove_window`；不要恢复最大化按钮 / 双击最大化 |
+| 快捷键 / 全局动作 | `state/src/actions.rs` 定义动作 + `zwico/src/actions.rs` 绑键 + `views/src/root.rs` 的 `on_action` 处理 |
+| 托盘 / 单实例 / 开机自启动 | `zwico/src/tray.rs` / `zwico/src/single.rs` / `logic/src/autostart.rs` + `schemas`（无） |
+| 面板尺寸与拖拽边界 | `ui/src/metrics.rs` 常量 + `state/src/config.rs` 夹紧 + `views/src/root.rs` 的拖拽处理（`ResizeGrab` + `on_drag_move`） |
+| 新命令 / 新异步动作 | `logic/src/ops.rs`（同步实现）+ `state/src/ops_impl.rs`（后台调度 + 状态写回）；不要把 `logic` 调用塞进视图 |
+| 界面样式 | `ui/src/theme.rs`（色值）+ 对应控件/视图；禁止视图内硬编码颜色 |
+| 界面结构 / 状态 / 流程 | 状态与流程改 `state/src/app.rs` / `ops_impl.rs`；纯展示改 `views/src/*` |
+| 新增可撤销写操作 | 参考 `ops::apply_icons`：写前 `undo::capture` → 写 → `undo::save`（新写入路径要自己接上） |
+| 新增文案 | `src/assets/i18n/zh.json` + `en.json` 同时加；日志 key 以 `back.` 开头 |
+| exe 图标 / 版本资源 | `src/assets/windows/zwico.ico` + `src/crates/zwico/build.rs`；换图后同步 `app-icon.png` |
+| 新增依赖 | 根 `Cargo.toml` 的 `[workspace.dependencies]` + 成员 crate `xxx.workspace = true`；**先问** |
 
 ---
 
 ## 6. 验证清单（改完必做）
 
-1. `pnpm build` 类型检查通过；`cd src-tauri && cargo test` 全绿；`cargo clippy --all-targets` 无新增告警。
-2. `pnpm tauri build --debug` 后运行 exe（或 `pnpm tauri dev`）。
-3. **文档一致性**：`PROJECT_MAP.md` 的符号索引要能对上代码（已全部改用符号名，新增模块记得登记）；DESIGN 的新决策要有编号。
-4. 界面自查：`pnpm dev` + 浏览器打开，借助 `dev-mock` 快速核对布局与配色（深浅两套、窄窗口 <900px）；类名一致性可跑 `target/ui-check/check-classes.mjs`。
-   - `dev-mock` 里的 `previewIcon` 返回彩色方块，只用于确认布局；**真实图标渲染必须在真机验证**。
-5. 真机回归（**必须**，浏览器 mock 覆盖不到 Tauri 行为）：
-   - 需人工点一次：日志"复制/清空"、侧栏拖拽、日志高度拖拽、日志折叠、快捷键（Ctrl+A / Ctrl+Z / Ctrl+R、Esc、Enter）。
-   - 需人工点一次：标题栏拖动窗口、双击最大化、最大化/还原按钮、窗口边缘缩放、关闭按钮（忙碌时应弹确认）。
-   - 需人工点一次：列表行的图标预览是否显示真实图标（而非占位方块）；「自动检测」是否能扫出本机 Zed。
-   - 需人工点一次：SVG 转 ICO 全流程（选文件 → 预览 → 勾尺寸 → 转换 → 保存 → 用生成的 .ico 设为图标）。
-   - 需人工点一次：任意一次"应用到选中"覆盖忙碌态（进度条 / 全禁用 / 完成后自动重扫 / 撤销按钮变可用）。
-   - 需人工点一次：勾选"重启 Explorer"验证二次确认与关窗拦截链路（桌面会短暂消失，需用户同意）。
-6. 若动了写入逻辑，用 `reg query` 读回（`<ProgID>\DefaultIcon`、扩展名键、`UserChoice` 的 `ProgId`）确认值与预期格式一致；**执行撤销后同样读回**，验证恢复正确。
+1. `cargo build` 无警告；`cargo test --workspace` 全绿；`cargo clippy --workspace --all-targets` 无新增告警。
+2. `cargo run` 启动真实应用做真机回归（未做真机验证的改动不得声称完成）：
+   - 主界面：列表图标预览、标签、悬停行显示动作按钮与提示、搜索（含中文输入）、关注筛选；
+   - 标题栏：拖拽移动、最小化、主题切换、设置开关、通道下拉（点击外部关闭、↑↓ Enter Esc）；双击标题栏不应最大化（无最大化控件，已去 `WS_MAXIMIZEBOX`）；
+   - 列表右键菜单（选中/专属图标/清除/复制）、日志右键菜单（复制/清空）、点击外部关闭、Esc 关闭；
+   - 确认对话框（恢复默认 / 撤销 / 重启 Explorer）与 SVG 转 ICO 对话框（选择文件 → 转换 → 保存）；
+   - 侧栏与日志拖拽条：拖动、边界夹紧、双击复位；
+   - 快捷键：Ctrl+A（输入框内为全选文本）、Ctrl+Z（打开撤销确认）、Ctrl+R、Enter、Esc；
+   - 窗口：关闭（标题栏 × 与 Alt+F4）= 隐藏到托盘且进程仍在；托盘左键/菜单恢复；托盘退出；busy 时托盘退出只拉回窗口；二次启动唤醒已有窗口；
+   - 设置页：各开关、语言切换（中/英）、重置面板尺寸、自动检测 Zed、手动选择、预设导入导出、应用注册（仅 zedg 通道）、手动添加扩展名；
+   - 浅色主题、最小窗口 780×560（单列布局、隐藏标题栏副标题与拖拽条）、日志折叠、滚动条显示与拖动内容。
+3. **文档一致性**：`PROJECT_MAP.md` 的符号索引能对上代码；DESIGN 的新决策要有编号（从 D45 起）。
+4. 若动了写入逻辑，用 `reg query` 读回（`<ProgID>\DefaultIcon`、扩展名键、`UserChoice` 的 `ProgId`）确认值与预期格式一致；**执行撤销后同样读回**，验证恢复正确。
+5. 真机写操作会改本机注册表：仅在你自己的测试扩展名或用户明确同意时执行；不要触碰真实用户关联。
 
 ---
 
-## 7. 已知不一致 —— 先问，别自作主张
+## 7. 已知不一致 / 限制 —— 先问，别自作主张
 
 | 现象 | 说明 |
 |---|---|
-| `productName`（`zed-file-assoc-gui`）≠ 目录名（`RsIcon-tauri`）≠ 包名（`rsicon-tauri`）≠ 窗口标题 | 统一要动 `tauri.conf.json:3`、`Cargo.toml`、`package.json`、README 四处，先问 |
-| 五个逻辑模块已与 egui 版分叉 | 不再是"逐字节复用"关系；§6 待决 2 已升级为「必须做」（抽 core crate） |
-| exe 图标是占位 | `app-icon.png` 是生成的占位图；换真图后 `pnpm tauri icon app-icon.png` 重生成 |
-| `lib.rs:16` `#![allow(dead_code)]` | 掩盖 `create_key`/`refresh_full` 等未接线项 |
-| `bundle.active=false` | 没有安装包产物；如需 NSIS/MSI 改 `tauri.conf.json:29` |
+| 无安装包 | 只产出 `Zwico.exe`（旧的 NSIS / Tauri 打包已移除）；`release.yml` 直接上传 exe 到 GitHub Release |
+| 版本号唯一来源 | 根 `Cargo.toml` 的 `[workspace.package].version`（UI 读 `paths::version()`，即 `CARGO_PKG_VERSION`）；升级只需改这一处并同步 `Cargo.lock` |
+| exe 图标 | `src/assets/windows/zwico.ico`（由 `app-icon.png` 生成）；换图后需重新导出 ico |
+| 托盘菜单文案 | 硬编码中文（系统级 UI，不随界面语言切换），沿用旧决定（DESIGN D39） |
+| 共享 ProgID | 列表里带「共享」提示，但仍无法逐项隔离（D3 / D41） |
+| 工具提示位置 | 自绘 tooltip 贴着指针显示（旧版 CSS 是相对元素居中在上方）；内容与样式一致 |
+| 滚动条 | 自绘显示（9px 轨道 / 5px 圆角滑块），只随滚动重绘，不支持鼠标拖拽滑块（滚轮可用） |
+| 旧 egui / Tauri 仓库关联 | 本仓库为独立 GPUI 实现；`logic` 五个模块源自 Tauri 版并已进一步优化（D18 已失效，不再有双仓同步） |
 
 ---
 
 ## 8. 不要做的事
 
-- 不引入 UI 组件库 / CSS 框架（手写样式 + 变量驱动是刻意选择，样式可控性就是迁移目的）。
-- 不把注册表逻辑搬进 `lib.rs` 或前端，保持五个模块的边界。
-- 不在前端直连文件系统 / 注册表（一切经 commands）。
+- 不引入 UI 组件库 / CSS 框架；保持 `ui` 的自绘控件与 `Theme` 变量驱动。
+- 不把注册表逻辑搬进 `views` / `state` 之外的 UI 代码；保持 `logic` 的边界与不依赖 GPUI。
+- 不在视图组件里直接读文件系统 / 注册表 / 弹原生对话框（一切经 `AppState` 动作）。
+- 不手写 `busy = true/false` 代替 `BusyGuard`（写操作）；只读命令不置 busy。
 - 不新增 npm / cargo 依赖不问。
-- 不提交 `target/`、`dist/`、截图与日志产物（`.gitignore` 已覆盖）。
-- 不顺手改旧仓库（除非任务明确是"双仓同步"）。
+- 不提交 `target/`、截图与日志产物（`.gitignore` 已覆盖）。
+- 不顺手改动 `icon/` 样例目录（本机演示数据，已 gitignore）。

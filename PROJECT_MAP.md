@@ -1,284 +1,265 @@
 # PROJECT_MAP.md — 结构与调用地图
 
-`rsicon-tauri` · Tauri 2 + React 19 + TS · 平台限定 Windows。
-引用格式统一为「**文件 + 符号名**」——行号会随改动漂移，符号名不会（原行号表已废弃）。
+`Zwico` · GPUI 原生版（Rust 1.100 / edition 2024）· 平台限定 Windows。
+引用格式统一为「**文件 + 符号名**」（行号会漂移，符号名不会）。
 
 ---
 
 ## 1. 目录树
 
 ```text
-RsIcon-tauri/
-├── package.json / pnpm-lock.yaml     前端依赖与脚本（dev / build / tauri）
-├── vite.config.ts                    固定 1420 端口、忽略 src-tauri 监听
-├── tsconfig.json / tsconfig.node.json / index.html / .gitignore
-├── app-icon.png                      图标源图（1024，`pnpm tauri icon` 重生成）
-├── README.md
-├── DESIGN.md / AGENTS.md / PROJECT_MAP.md   三件套（本仓库）
-├── CODE_REVIEW.md                    代码审查报告 + 修复进展
-├── src/                              前端（分层见 DESIGN D21）
-│   ├── main.tsx                      React 挂载（DEV 下先装 dev-mock）
-│   ├── dev-mock.ts                   浏览器预览假数据（仅 DEV，生产构建移除）
-│   ├── api.ts                        协议层：类型 + invoke 封装 + 事件订阅
-│   ├── styles.css                    设计系统：变量 / 基础 / 布局 / 组件
-│   ├── App.tsx                       外壳：组合 store 与组件 + 快捷键 + 侧栏/日志拖拽
-│   ├── hooks/
-│   │   ├── useAppStore.ts            全部状态与动作（配置持久化 / bootstrap / 失败出口 / 图标预览）
-│   │   ├── useSvgIco.ts              SVG 转 ICO 工具的状态与动作
-│   │   └── useToast.tsx              浮层提示（useToasts + ToastStack）
-│   ├── lib/
-│   │   ├── appVersion.ts             应用版本号统一读取（getVersion 优先，构建期注入回退）
-│   │   ├── i18n.ts                   中英字典、t() / detectLang() / tEncoded()
-│   │   ├── iconInfo.ts               DefaultIcon 解析、图标来源推断、格式化
-│   │   ├── ico.ts                    SVG 光栅化与 ICO 打包
-│   │   ├── layout.ts                 侧栏/日志尺寸的边界约束
-│   │   └── presets.ts                预设格式、校验与序列化
-│   ├── components/
-│   │   ├── ui.tsx                    Card / Pill / Spinner / Switch + SVG 图标集
-│   │   ├── TitleBar.tsx              自绘标题栏（拖拽区 + 通道 + 主题 + 设置 + 窗口按钮）
-│   │   ├── Tooltip.tsx               全局自绘提示层（data-tip）
-│   │   ├── ContextMenu.tsx           统一右键菜单
-│   │   ├── Select.tsx                自绘下拉
-│   │   ├── AssociationList.tsx       搜索 / 列表 / Row（图标预览 + 右键菜单）/ EmptyState
-│   │   ├── SettingsPage.tsx          设置页（外观 / Zed 安装 / 刷新行为 / 配置 / 快捷键 / 关于）
-│   │   ├── IconSettingsCard.tsx      来源模式 / 自定义目录（Zed 路径只显示状态）
-│   │   ├── ActionCards.tsx           ActionsCard / MaintenanceCard
-│   │   ├── SvgToIcoDialog.tsx        SVG 转 ICO 对话框
-│   │   ├── LogPanel.tsx              日志（分级 / 吸底 / 折叠 / 行右键菜单）
-│   │   └── ConfirmDialog.tsx         确认框（Esc 取消 / Enter 确定）
-│   └── vite-env.d.ts
-├── src-tauri/
-│   ├── Cargo.toml                    依赖与体积优先 profile
-│   ├── build.rs / tauri.conf.json    无边框窗口 960×720、devUrl 1420、bundle.active=false
-│   ├── capabilities/default.json     core:default + dialog + clipboard-manager
-│   ├── icons/                        tauri icon 生成（含 icon.ico）
-│   └── src/
-│       ├── main.rs                   入口（release 隐藏控制台）
-│       ├── lib.rs                    命令/事件/DTO/BusyGuard/撤销快照（前端唯一系统入口）
-│       ├── registry.rs               HKCU\Software\Classes 五函数封装
-│       ├── zed.rs                    通道定义 + 安装探测 + 全量扫描 + 归属判定
-│       ├── association.rs            双源枚举 + 图标状态 + 共享影响面
-│       ├── icon.rs                   图标取值 / 批量设置删除 / 失效判定
-│       ├── register.rs               扩展名关联注册（唯一改变打开方式的模块）
-│       ├── text.rs                   「key + 参数」编码（前端 tEncoded 还原）
-│       ├── iconrender.rs             图标渲染 PNG（GDI，第二处 unsafe 模块）
-│       └── refresh.rs                通知 Shell / 清缓存 / 重启 explorer
-└── target/                           cargo 产物 + ui-check（校验脚本，gitignore）
+Zwico/
+├── Cargo.toml / Cargo.lock        workspace（members = src/crates/*，default = zwico）
+├── rust-toolchain.toml            固定 Rust 1.100.0
+├── .cargo/config.toml             MSVC 静态 CRT（单 exe 分发）
+├── .github/workflows/
+│   ├── release.yml                tag v* → 版本校验 → 测试 + clippy → release 构建 → GitHub Release
+│   └── CHANGELOG.md               更新日志（发布流水线按 `## vX.Y.Z` 提取 Release 说明）
+├── scripts/changelog-notes.mjs    CHANGELOG 段落提取（纯函数 + 读取封装）
+├── README.md / README.en.md / AGENTS.md / DESIGN.md / PROJECT_MAP.md
+├── app-icon.png                   图标源图（占位）
+├── icon/                          本机演示用图标目录（gitignore）
+├── src/assets/
+│   ├── windows/zwico.ico          exe 图标 + 版本资源（zwico/build.rs 经 winresource 嵌入）
+│   ├── tray.png                   托盘图标（zwico/tray.rs include_bytes!）
+│   ├── icons/*.svg                26 个内嵌 SVG 图标（ui/icons.rs 注册）
+│   ├── i18n/{zh,en}.json          中英字典（434 条 / 份，i18n crate include_str!）
+│   └── logo.svg / logo-mono.svg   品牌图形
+└── src/crates/
+    ├── zwico/                     二进制：入口 / 快捷键 / 托盘 / 单实例 / 资源源
+    │   └── src/{main.rs, actions.rs, assets.rs, tray.rs, single.rs}
+    ├── views/                     GPUI 视图层
+    │   └── src/{lib.rs, root.rs, titlebar.rs, sidebar.rs, content.rs, settings.rs,
+    │             log_panel.rs, dialogs.rs, overlays.rs}
+    ├── state/                     应用状态与异步编排
+    │   └── src/{lib.rs, app.rs, ops_impl.rs, config.rs, actions.rs, window.rs}
+    ├── ui/                        设计系统与通用控件
+    │   └── src/{lib.rs, theme.rs, metrics.rs, icons.rs, image.rs, button.rs, card.rs,
+    │             pill.rs, switch.rs, spinner.rs, toast.rs, tooltip.rs, input.rs, scrollbar.rs}
+    ├── logic/                     纯逻辑核心（不依赖 GPUI）
+    │   └── src/{lib.rs, registry.rs, zed.rs, association.rs, icon.rs, iconrender.rs,
+    │             register.rs, refresh.rs, undo.rs, ops.rs, autostart.rs, presets.rs,
+    │             svg_ico.rs, icon_info.rs, clock.rs, text.rs}
+    ├── i18n/                      src/lib.rs（字典、Lang/LangPref、t/tf/t_encoded/render）
+    └── paths/                     src/lib.rs（app_data_dir / config_path / undo_path /
+                                    generated_icons_dir / default_icon_dir / version）
 ```
 
 依赖方向（无环）：
 
 ```text
-App.tsx ─ components/* ─ useAppStore ─ lib/*
-                   │           │
-                   └── api.ts ─┴──(invoke / event)── lib.rs ─┬─ association.rs ─┐
-                                                             ├─ icon.rs ────────┼─ registry.rs ─► windows-registry
-                                                             └─ zed.rs ─────────┘
-                                                             refresh.rs ─► windows (Win32 Shell)
-                                                             tauri-plugin-dialog / clipboard-manager（前端直接调）
+zwico ─► views ─► state ─► logic ─► paths
+  │        │        │        │
+  │        └──► ui ─┘        └──► i18n（t()/语言探测）
+  │              │
+  └──────────────┴──► gpui / gpui_platform（sonorahq/gpui fork 469cee3）
+logic 不依赖 gpui；ui 不依赖 logic/state/views。
 ```
 
 ---
 
 ## 2. 符号索引
 
-### `src-tauri/src/lib.rs`
+### `src/crates/zwico/`
 
 | 符号 | 作用 |
 |---|---|
-| `BusyGuard` | busy 的 RAII 守卫：`acquire()` 置忙，`Drop` 复位（DESIGN D19） |
-| `blocking()` | 把闭包丢进阻塞池并统一处理 join 失败（所有耗时命令的公共通道） |
-| `info()` / `warn()` / `error()` | 构造 `LogLineDto { text, level }` |
-| `select_channel()` | 选启动通道：有 ProgID > 有 exe > stable（大小写不敏感） |
-| `load_sync()` | 检测 Zed + 枚举关联 + 组装日志（在阻塞池中调用） |
-| `bootstrap()` | **启动命令**：选通道 + 检测 + 枚举，一次返回 |
-| `load_state(channel)` | 重新加载指定通道（只读，不置 busy） |
-| `scan_ico_count(dir)` | 目录 `.ico` 计数（async） |
-| `apply_icons(...)` | 批量写入（支持逐项 `customIcon`）；返回日志行；末尾自动通知 Shell |
-| `remove_icons(targets)` | 批量恢复默认；返回日志行 |
-| `refresh_explorer(clearCache, restartExplorer)` | 通知 →〔清缓存〕→〔重启〕，单步失败不中断 |
-| `undo_status()` / `undo_last()` | 撤销快照查询 / 执行（快照一次性） |
-| `save_preset_file` / `load_preset_file` | 预设文件读写（限 `.json`、≤1 MiB） |
-| `scan_zed_installations()` | 全量扫描本机 Zed 安装（跨通道、多来源），供界面挑选 |
-| `preview_icon(value, size)` | 把 DefaultIcon 值渲染成 PNG data URL（失败返回 `null`，前端降级为占位方块） |
-| `read_svg_file` / `save_ico_file` | SVG 转 ICO 工具的文件读写（限 `.svg` / `.ico`，≤4 MiB） |
-| `window_minimize` / `window_toggle_maximize` / `window_close` / `start_window_drag` / `window_is_maximized` | 自绘标题栏的窗口操作；`window_close` 走 `close()` 以保留关窗拦截 |
-| `confirm_quit()` | 忙碌中退出确认后清标志 + destroy |
-| DTO | `LogLineDto` / `AssociationDto`（含 `sharedWith`、`iconState`）/ `LoadState` / `BootstrapDto` / `ProgressPayload` / `TargetDto`（含 `customIcon`）/ `UndoSnapshot` / `UndoStatusDto` |
-| `run()` | plugin 注册 / manage(AppState) / invoke_handler / on_window_event（关窗拦截） |
+| `main()` | 单实例检查 → `gpui_platform::application().with_assets(Assets).run`：`set_quit_mode(Explicit)`、`actions::bind_keys`、`open_window`（无边框 960×720 居中、最小 780×560、`appears_transparent`、`app_id`）→ `state::init` → `Root::new` → `window::install` + `window::disable_maximize` → `on_window_should_close`（隐藏到托盘）→ 初始焦点 → `tray::install` |
+| `WINDOW_TITLE` | `"Zwico"`（窗口标题 / 单实例唤醒查找用） |
+| `actions::bind_keys` | 全局键绑定（`Zwico` / `Zwico && !TextInput` 上下文）+ `ui::input::bindings()` |
+| `tray::install` | `tray-icon` 托盘：左键=显示主窗口；右键菜单「显示主窗口 / 退出」；事件经 `futures::mpsc` 进 GPUI 任务；退出时 `ops::is_busy()` 则只拉回窗口；`TrayHolder` 全局保活 |
+| `single::is_second_instance` / `wake_existing` | `CreateMutexW("Local\\dev.qoder.rsicon.zwico.instance")` + `FindWindowW("Zwico")` + `ShowWindow/SetForegroundWindow` |
+| `assets::Assets` | `AssetSource`：委托 `ui::icons::Assets` |
 
-### `src/hooks/useAppStore.ts`
+### `src/crates/state/`
 
 | 符号 | 作用 |
 |---|---|
-| `PersistedConfig` / `CONFIG_KEY` | localStorage 配置：主题、来源模式、图标目录、逐项图标、两个开关、侧栏宽度、日志高度、日志折叠 |
-| 状态 | `channel` `zedPath` `associations` `search` `selected` `icoCount` `busy` `progress` `loaded` `log` `dialog` `undoStatus` `iconPreviews` `installations` `scanning` `toasts` |
-| `applyLoaded()` / `load()` | 应用加载结果（顺带清理已消失的选中项）/ 重新加载 |
-| `runApply()` / `applySelected()` / `applyAll()` | 应用图标（含逐项图标），完成后自动重扫并刷新撤销状态 |
-| `removeSelected()` / `repairInvalid()` | 恢复默认 / 一键修复失效图标（复用 `apply_icons`） |
-| `runRefresh()` / `requestRefresh()` | 刷新资源管理器（勾选重启时先弹确认） |
-| `runUndo()` | 撤销上次写入 |
-| `exportPreset()` / `importPreset()` | 预设导出 / 导入 |
-| `scanZed()` / `useInstallation()` | 全量扫描 Zed 安装 / 采用扫描结果中的某一项 |
-| `pickZed()` / `pickCustomDir()` / `pickIconFor()` / `clearIconFor()` | 路径与逐项图标选择 |
-| `toggle()` / `selectAllVisible()` / `invertVisible()` / `clearSelection()` | 选择操作 |
-| `setSidebarWidth()` / `setLogHeight()` | 面板尺寸（内部经 `lib/layout.ts` 夹紧；值未变则不触发更新） |
-| `stats` | 派生统计：`total` / `selected` / `invalid` / `shared` |
-| `confirmDialog()` | 按 `dialog` 类型分派 remove / refresh / undo / quit |
-| `fail()` / `succeed()` | 统一失败出口（浮层 + 错误日志）/ 成功提示 |
+| `lib::init(cx, viewport)` / `lib::app(cx)` | 创建 `AppState` 实体、注册全局 `Installed(Entity<AppState>)`、启动 `start()` |
+| `app::AppState` | **全部状态**：`config` `view` `channel` `zed_path` `associations` `search` `selected` `ico_count` `busy` `progress` `loaded` `log` `dialog` `undo_status` `previews` `installations` `scanning` `ext_status` `default_icon_dir` `autostart` `app_reg` `toasts` `menu` `open_select` `select_active` `svg_ico` `svg_preview` + 三个 `Entity<TextInput>` + `channel_select_bounds` / `lang_select_bounds`（canvas 测量） |
+| `app::AppState::visible` / `selected_list` / `stats` / `effective_custom_dir` / `to_targets` | 派生数据 |
+| `app::AppState::push_toast` / `dismiss_toast` / `fail_encoded` / `succeed` / `append_logs` | 提示与日志出口（错误同时进浮层与日志） |
+| `app::AppState::set_theme` / `toggle_theme` / `set_lang_pref` / `set_mode` / `set_custom_dir` / `use_default_dir` / `set_clear_cache` / `set_restart_explorer` / `set_startup_apply` / `set_startup_refresh_cache` / `set_watched_only` / `toggle_log_collapsed` / `set_sidebar_width` / `set_log_height` / `clamp_panel_sizes` | 配置变更 + 持久化 + 关联副作用（重新扫描/自动应用） |
+| `app::AppState::set_search` / `clear_search` / `toggle` / `select_all_visible` / `invert_visible` / `clear_selection` | 列表与选择 |
+| `app::AppState::add_watched` / `toggle_watched` / `add_custom_extensions` / `custom_watched` | 关注列表 |
+| `app::AppState::set_dialog` / `confirm_dialog` / `open_row_menu` / `open_log_menu` / `close_menu` / `handle_menu_action` / `toggle_select` / `close_select` / `select_move` / `select_confirm` / `select_choose_channel` / `select_choose_lang` / `set_svg_ico_open` | 对话框 / 菜单 / 下拉 / SVG 工具开合 |
+| `app::{AppView, DialogKind, SelectKind, Progress, Toast, MenuAction, MenuItem, MenuState, SvgIcoState, Stats, CHANNELS, LANGS, LANG_KEYS}` | 状态结构 |
+| `ops_impl::AppState::start` / `refresh_environment` / `apply_loaded` / `after_loaded` / `maybe_startup_apply` / `reload` / `load_state` / `change_channel` / `refresh_undo_status` / `scan_ico_count` / `request_previews` / `inspect_watched` / `refresh_app_reg` / `toggle_autostart` | 启动与后台加载 |
+| `ops_impl::run_icon_batch` / `run_apply` / `apply_selected` / `apply_all` / `repair_invalid` / `remove_selected` / `request_refresh` / `run_refresh` / `run_undo` | 批量写入 / 恢复 / 刷新 / 撤销（进度通道 + `BusyGuard` + 完成重扫） |
+| `ops_impl::register_app` / `unregister_app` / `unregister_one` / `open_default_apps` | 应用注册与单扩展名移除 |
+| `ops_impl::scan_zed` / `use_installation` / `pick_zed` / `pick_custom_dir` / `pick_icon_for` / `clear_icon_for` | 扫描与文件对话框 |
+| `ops_impl::export_preset` / `import_preset` / `pick_svg` / `toggle_ico_size` / `convert_svg` / `save_ico` | 预设与 SVG→ICO |
+| `config::Config` / `load` / `save` / `clamp_panel_sizes` / `clamp_sidebar_width` / `clamp_log_height` | `config.json`（serde camelCase，缺失字段默认）；面板尺寸夹紧（含单测） |
+| `actions::{SelectAllVisible, UndoLast, ReloadList, Escape, Confirm, MenuUp, MenuDown, MinimizeWindow, HideWindow}` | 全局动作定义（GPUI `actions!`；无最大化动作） |
+| `window::{MainWindow, hwnd, install, disable_maximize, hide_to_tray, show_main, wake_existing_window}` | 主窗口 Win32 控制（去 `WS_MAXIMIZEBOX` / ShowWindowAsync / FindWindowW；`unsafe` 已审批） |
 
-### `src/hooks/useSvgIco.ts`
+### `src/crates/views/`
 
-| 符号 | 作用 |
-|---|---|
-| `svgIco` | 对话框状态：open / svgPath / svgText / sizes / converting / bytes / message / error |
-| `openSvgIco()` / `closeSvgIco()` | 打开 / 关闭工具对话框 |
-| `pickSvg()` | 选择 SVG 并读取文本（`read_svg_file`） |
-| `toggleIcoSize()` | 勾选输出尺寸（改动使已有结果失效） |
-| `convertSvg()` | 光栅化并打包为 ICO（`lib/ico.ts`），记录字节数 |
-| `saveIco()` | 选择保存位置并写出 `.ico`（`save_ico_file`） |
+| 文件 | 入口 | 说明 |
+|---|---|---|
+| `root.rs` | `Root`（`new`, `render`） | 根视图：全局动作处理、拖拽状态 `DragState` / `ResizeGrab`、`observe_window_bounds` 夹紧、组合标题栏 / 主界面或设置页 / 日志 / 浮层；四类滚动 `ScrollHandle` |
+| `titlebar.rs` | `render`, `channel_select` | 品牌区（`window_control_area(Drag)` 原生拖动，窗口无最大化样式）、忙碌徽标、通道下拉按钮（canvas 测量 bounds）、主题/设置/最小化/关闭按钮（`win_button`）；窄屏隐藏副标题 |
+| `sidebar.rs` | `render`, `render_row`, `render_empty` | 搜索框（`TextInput` 实体 + 清除按钮）、关注筛选、纯 DOM 式滚动列表（自绘滚动条）、行（勾选/图标预览 + 图标 tooltip/扩展名/标签组/悬停动作/右键菜单）、空状态、底部动作与计数 |
+| `content.rs` | `render`, `render_icon_card`, `render_actions_card`, `render_maintenance_card` | 进度条（确定/不确定动画）、失效提示条、两列卡片（图标来源单选 + 自定义目录字段；应用/恢复/撤销/SVG 入口；刷新/修复/附加动作摘要） |
+| `settings.rs` | `render` | 设置页：外观与布局（主题/语言下拉/日志折叠/面板尺寸重置）、启动行为、应用注册（仅 zedg：状态/移除/手动扩展名/诊断/完整注册）、Zed 安装（路径/检测/选择/扫描结果）、刷新行为、配置与数据（预设）、快捷键、关于 |
+| `log_panel.rs` | `render` | 日志面板：折叠/展开、计数、复制/清空、分级着色、行右键菜单、自绘滚动条（自动吸底由 Root 触发） |
+| `dialogs.rs` | `render`, `render_confirm`, `render_svg_ico` | 确认框（remove/refresh/undo）与 SVG 转 ICO 对话框（遮罩点击关闭、`occlude`、卡片阻止冒泡） |
+| `overlays.rs` | `render_toasts`, `render_menu`, `render_select` | 提示条栈（右上，宽 min(340, vw-32)）、右键菜单（236 宽、夹在窗口内）、通道/语言下拉浮层 |
+| `lib.rs` | `tone`, `tipped`, `eid` | 色调映射与小工具 |
 
-### `src/components/`
+### `src/crates/ui/`
 
 | 文件 | 导出 | 说明 |
 |---|---|---|
-| `ui.tsx` | `Card` `Pill` `Spinner` `Switch` + 图标集 | 基础件与 SVG 图标（16×16、1.5px、currentColor），含窗口控制与设置齿轮图标 |
-| `TitleBar.tsx` | `TitleBar` | 自绘标题栏：拖拽区（双击最大化）+ 通道下拉 + 主题 + **设置** + 最小化/最大化/关闭 |
-| `Tooltip.tsx` | `TooltipLayer` | 全局自绘提示层（`data-tip` / `data-tip-icon` / `data-tip-title`），fixed 定位不受容器裁剪 |
-| `ContextMenu.tsx` | `ContextMenu` | 统一自绘右键菜单（分隔线 / 禁用项 / 夹在窗口内） |
-| `Select.tsx` | `Select` | 自绘下拉（按钮 + 浮层列表；点击外部 / Esc 关闭，方向键与 Enter 可选） |
-| `AssociationList.tsx` | `AssociationList` | 搜索、列表、`Row`（图标预览 + 标签 + 行内专属图标按钮 + 右键菜单）、`EmptyState` |
-| `SettingsPage.tsx` | `SettingsPage` | 设置页：外观与布局（含语言）/ Zed 安装 / 刷新行为 / **关联扩展名** / 配置与数据 / 快捷键 / 关于 |
-| `IconSettingsCard.tsx` | `IconSettingsCard` | 图标来源模式、自定义目录（Zed 路径只显示状态并跳转设置页） |
-| `ActionCards.tsx` | `ActionsCard` `MaintenanceCard` | 操作（应用 / 恢复 / 撤销 / SVG 转 ICO 入口）、刷新与修复（含附加动作摘要） |
-| `SvgToIcoDialog.tsx` | `SvgToIcoDialog` | SVG 预览 + 尺寸勾选 + 转换 + 保存 |
-| `LogPanel.tsx` | `LogPanel` | 分级日志、自动吸底、折叠、行右键菜单 |
-| `ConfirmDialog.tsx` | `ConfirmDialog` | 四类确认文案（remove / refresh / undo / quit） |
+| `theme.rs` | `Theme`, `ThemeKind`, `ActiveTheme`, `Theme::init`, `tone`, `pop_shadow` | 深/浅两套色值（`styles.css` 变量逐值对应）、透明度色、阴影 `0 14px 36px` |
+| `metrics.rs` | 常量 | `RADIUS` 10 / `RADIUS_SM` 7 / `RADIUS_DIALOG` 12、`FONT_UI` Segoe UI / `FONT_MONO` Cascadia Mono、窗口 960×720 / 最小 780×560、`SIDEBAR_*` 200/288/420、`CONTENT_MIN` 380、`LOG_*` 72/150/420、`MAIN_MIN` 260、`CHROME_HEIGHT` 56、`RESIZER` 6 |
+| `icons.rs` | 常量（`CHECK`…）+ `Assets` | 26 个内嵌 SVG 图标 |
+| `image.rs` | `image_from_bgra`, `image_from_rgba` | 像素缓冲 → `Arc<RenderImage>`（GPUI 纹理 BGRA） |
+| `button.rs` | `Button`, `ButtonVariant` | `.btn` 全系列：Default / Primary / Danger / DangerSolid / Attention / Tool / On；`icon_only`（30×30）/ `mini`（11.5px）/ `tiny`（22×22）/ `wide` / `dialog`（min-w 88）/ `spinner` / `tooltip` / `on_click`；禁用实色灰 |
+| `pill.rs` | `Pill`, `Tag`, `Tone` | 胶囊（2×9 / 11px）与小标签（1×6 / 10.5px，可带图标） |
+| `card.rs` | `Card` | 卡片：title / hint / action / child，10px 圆角、`10/12/11` 内边距、gap 8 |
+| `switch.rs` | `Switch` | 32×18 轨道 + 12×12 滑块，选中 accent-soft + accent 滑块；整行可点，悬停标签变亮 |
+| `spinner.rs` | `Spinner` | `loader-circle.svg` + 0.7s 旋转动画 |
+| `toast.rs` | `ToastItem`, `ToastTone` | 左侧 3px 色条 + 文本 |
+| `tooltip.rs` | `Tip`, `TooltipContent`, `attach`, `build` | 自绘 tooltip 内容（32px 图标 / mono 标题 / 说明），110ms 延迟，GPUI tooltip 机制定位 |
+| `input.rs` | `TextInput`, `InputEvent`, `FocusFallback`, `bindings`, `INPUT_CONTEXT` | 单行输入（`EntityInputHandler`：IME、选区、鼠标、复制粘贴、Ctrl+A 等）；`set_text` / `with_text` / `is_focused` / `set_placeholder` |
+| `scrollbar.rs` | `overlay` | 自绘滚动条（`ScrollHandle` 驱动的 Element，9px 轨道内 5px 圆角滑块） |
 
-### `src/api.ts`
+### `src/crates/logic/`
+
+| 文件 | 符号 | 作用 |
+|---|---|---|
+| `registry.rs` | `get_default_value` `set_default_value` `delete_key` `key_exists` `key_state` `list_subkeys` `KeyState`；`set_named_value` `get_named_value` `remove_named_value` `value_names` `delete_key_tree` | HKCU 封装；Classes 相对路径前缀只在 `full_path`；错误 `reg_error`（key `back.regError`） |
+| `zed.rs` | `Channel`（`ALL`, `name_key`, `prog_id_prefix`, `app_name`, `exe_name`, `as_key`, `from_key`, `scoop_app_name`, `owns_prog_id`）、`detect_zed_path`、`scan_installations`、`Installation`、`find_from_uninstall_registry` / `find_from_common_paths` / `find_from_scoop` / `prefer_gui_exe` / `read_shim_target`、`scan_from_*` | 通道定义、安装探测与全量扫描 |
+| `association.rs` | `list_associations` `list_associations_with_classes` `inspect_extension` `read_user_choice` `is_applications_prog_id` `FileAssociation` `ProgIdSource` `ExtStatus` `LookupCache` `build_association` `read_icon_snapshot` | 双源枚举（带缓存：归属/图标快照/可达性）、UserChoice 只读、扩散影响面 `shared_with` |
+| `icon.rs` | `IconTarget` `IconMode`（serde lowercase）`IconState` `IconOutcome` `BatchReport` `system_icon_for` `parse_icon_value` `inspect_icon_value` `resolve_icon_value` `set_icon` `remove_icon` `batch_set_icons` `batch_remove_icons` | 图标解析与批量写入；`Applications\` 迁独立 ProgID（D41）；PNG→ICO 回退链（D40） |
+| `iconrender.rs` | `Rgba` `render_icon(value, size) -> Option<Arc<Rgba>>` `png_to_ico` | GDI 取图标 → BGRA；缓存（值+尺寸）；`unsafe` 已审批 |
+| `register.rs` | `normalize_extension` `is_valid_extension` `prog_id_for` `prog_id_description` `register_application` `unregister_application` `unregister_one_extension` `application_registration_status` `AppRegistration` `SingleRemoval` | 应用注册（仅 zedg，候选注册） |
+| `refresh.rs` | `notify_system` `clear_icon_cache` `restart_explorer` | SHChangeNotify / 清缓存 / 重启 Explorer；`unsafe` 已审批 |
+| `undo.rs` | `UndoSnapshot` `UndoEntry` `UndoStatus` `status` `capture` `read` `save` `clear` `restore` | 撤销快照（`undo.json`，一次性） |
+| `ops.rs` | `is_busy` `BusyGuard` `LogLevel` `LogLine` `info/info_p/warn_p/error_p` `action_label` `failure_log` `select_channel` `load` `bootstrap` `ApplyRequest` `apply_icons` `remove_icons` `refresh_explorer` `undo_status` `undo_last` `scan_ico_count` `scan_zed_installations` `inspect_extensions` `preview_icon` `default_icon_dir` `notify_icon_refresh` `open_default_apps_settings` `is_autostart_enabled/set_autostart` `inspect_application_registration` `register_application` `unregister_application` `unregister_extension` `read_svg_file` `save_ico_file` `save_preset_file` `load_preset_file` `build_preset_text` `convert_svg_to_ico` `preview_svg` | 应用级同步操作（原 Tauri command 层） |
+| `autostart.rs` | `is_enabled` `set_enabled` | HKCU Run 项 |
+| `presets.rs` | `PRESET_FORMAT/VERSION` `PRESET_GROUPS` `all_preset_extensions` `is_valid_extension` `split_extensions` `Preset` `build` `to_text` `parse` `file_name` | 预置扩展名与预设包（解析错误 key 化） |
+| `svg_ico.rs` | `ICO_SIZES` `rasterize_svg` `pack_ico` `build_ico` `render_preview` `format_bytes` | resvg 光栅化 + PNG 内嵌 ICO |
+| `icon_info.rs` | `Tone` `IconDescription` `base_name` `channel_exe_name` `describe_icon` `source_kind_key` | 展示推断（图标来源标签/色调/详情） |
+| `clock.rs` | `timestamp_slug_now` `format_timestamp` | 本地时间（Win32 时间 API；`unsafe` 已审批） |
+| `text.rs` | `encoded` `encoded_str` `short_reason` | i18n key + 参数的字符串编码 |
+
+### `src/crates/i18n/` 与 `paths/`
 
 | 符号 | 作用 |
 |---|---|
-| `APP_VERSION` | 版本号回退值（vite 构建期从 package.json 注入 `__APP_VERSION__`；打包运行时走 `lib/appVersion.ts`） |
-| `CHANNELS` / `MODES` | 通道表（含 `exeName`，供图标来源推断）/ 图标来源表 |
-| 类型 | `Association`（含 `sharedWith` `iconState`）/ `LogLine`(level) / `LoadState` / `BootstrapState` / `ProgressPayload` / `Target`(customIcon) / `UndoStatus` / `ZedInstallation` |
-| `api` | 20 个 invoke 封装：`bootstrap` `loadState` `scanIcoCount` `scanZedInstallations` `previewIcon` `applyIcons` `removeIcons` `refreshExplorer` `undoStatus` `undoLast` `savePresetFile` `loadPresetFile` `readSvgFile` `saveIcoFile` `windowMinimize` `windowToggleMaximize` `windowClose` `startWindowDrag` `windowIsMaximized` `confirmQuit` |
-| `onProgress` / `onCloseRequested` / `onWindowMaximized` | 事件订阅，返回取消函数 |
-
-### `src/lib/appVersion.ts`
-
-| 符号 | 作用 |
-|---|---|
-| `appVersion()` | 版本号统一读取：`getVersion()`（tauri.conf.json）优先，无 Tauri 运行时回退 `APP_VERSION`；进程内缓存 |
-
-### `src-tauri/nsis/hooks.nsh`
-
-NSIS 安装钩子（`tauri.conf.json` `installerHooks` 接入）：`PREINSTALL` / `PREUNINSTALL` 强制结束运行中的本应用（含历史二进制名），防止覆盖安装因 exe 被占用而中途失败（DESIGN D43）。
-
-### `src/styles.css` 段落
-
-| 段 | 内容 |
-|---|---|
-| 变量 | 深 / 浅两套：背景四级、描边两级、语义色（含 `-soft` / `-border`）、字体、圆角、`--sidebar-w` / `--log-h` |
-| 基础 | reset、滚动条、`@keyframes`（spin / fade-in / slide-in / progress-slide）、`prefers-reduced-motion` |
-| 布局 | `.app` 三行 grid、`.main` 三列、`.content-area`（进度/提示条）+ `.content-scroll`（滚动）+ `.content`/`.content__col`（显式两列卡片）、`.resizer`（竖向/横向） |
-| 组件 | topbar→titlebar / brand / 表单 / 按钮（primary·danger·attention·tool·icon·mini·tiny）/ card（含 divider）/ field / path / option / switch / dropdown / tooltip / pill·tag / sidebar·row（含图标预览）/ empty / progress·banner / preset / logpanel / dialog / svg-ico / toasts / spinner |
-| 响应式 | `≤1080px` 收紧卡片；`≤900px` 单列 + 侧栏收窄 + 隐藏拖拽条；高度 `≤620px` 日志再收 |
+| `i18n::{Lang, LangPref, set, get, detect, resolve}` | 语言状态与系统语言探测（`GetUserDefaultUILanguage`） |
+| `i18n::{t, tf, t_encoded, render}` | 翻译 / 占位替换（参数内嵌编码串递归翻译） / 错误还原 / 日志行渲染 |
+| `paths::{APP_IDENTIFIER, CONFIG_FILE, UNDO_FILE, app_data_dir, config_path, undo_path, generated_icons_dir, default_icon_dir, version}` | `%APPDATA%\dev.qoder.rsicon` 路径与默认图标目录 |
+| `ui::Theme`（由 state 初始化） | 全局主题；`i18n::set` 在配置加载后立即生效保证首帧语言正确 |
 
 ---
 
 ## 3. 运行时调用链
 
 ```text
-启动   main.rs → lib.rs::run() → 前端挂载 App.tsx
-       →（DEV 且非 Tauri 环境时先装 dev-mock）
-       → useAppStore 启动 effect → invoke bootstrap()
-         → 阻塞池：select_channel + detect_zed_path + list_associations
-       → 一次拿到 { channel, autoSelected, zedPath, associations, log }
-       → 订阅 progress / close-requested；查询 undo_status
+启动   main() → single::is_second_instance（第二实例：wake_existing 后退出）
+       → application().with_assets().run:
+           set_quit_mode(Explicit) → actions::bind_keys
+           → open_window(appears_transparent, 960×720) → state::init(cx, viewport)
+             → AppState::new（Config::load + clamp、i18n::set、Theme::init、创建三个 TextInput 并订阅）
+             → AppState::start：refresh_environment（默认图标目录/自启动/应用注册/关注状态/ico 计数）+ bootstrap 任务
+             → Root::new（FocusFallback、observe app、observe_window_bounds）
+             → window::install(handle, hwnd) → window.on_window_should_close(隐藏到托盘)
+             → 初始焦点 → tray::install
+           → cx.activate(true)
 
-应用   ActionsCard → applySelected → invoke apply_icons(targets, mode, zedPath, customDir)
-       → 阻塞池：capture_snapshot → icon::batch_set_icons
-                 → set_icon（校验 ProgID → resolve_icon_value → registry::set_default_value）
-       → 每项处理前 emit progress{current,total,extension}
-       → 汇总 BatchReport → 日志行（info/warn/error）+ 保存撤销快照 + notify_system
-       → 前端追加日志、弹提示、重扫 load_state、刷新撤销状态
+后台   cx.spawn(async |this, cx| { cx.background_spawn(ops::xxx).await; this.update(...) })
+       - 批量写入/恢复额外建 futures::mpsc 进度通道，前台任务逐条更新 AppState.progress
 
-恢复   恢复默认 → ConfirmDialog(remove) → invoke remove_icons
-       → 快照 + batch_remove_icons（递归删 <ProgID>\DefaultIcon）→ 日志 + 自动通知
+加载   ops::bootstrap：list_subkeys("") → select_channel → load_with_classes（复用 classes + 检测/复用 Zed 路径）
+       → list_associations_with_classes（LookupCache）→ Loaded → apply_loaded（清理选中、追加日志、预取预览、after_loaded：启动刷新 + 自动应用）
+       → 自动通道提示（toast 5s）+ refresh_undo_status
 
-修复   顶部提示条 / MaintenanceCard → repairInvalid
-       → 前端筛出 iconState === "missing" 的项 → 复用 apply_icons
+应用   ActionsCard → app.apply_selected/apply_all/repair_invalid → run_apply → run_icon_batch
+       → 后台：BusyGuard → ops::apply_icons（undo::capture → icon::batch_set_icons（每项前回调进度）→ 日志行
+         → undo::save → notify_log）
+       → 前台：busy=false、progress=None、追加日志/提示 → reload()（复用 zed_path）→ refresh_undo_status
 
-撤销   UndoCard → ConfirmDialog(undo) → invoke undo_last
-       → 读应用数据目录 undo.json → 逐项 set/delete DefaultIcon → 删除快照 → 通知
+恢复   reset 按钮 → DialogKind::Remove → confirm_dialog → remove_selected → run_icon_batch(ops::remove_icons…)
 
-刷新   立即刷新（勾选重启则先 ConfirmDialog(refresh)）→ invoke refresh_explorer
-       → notify_system →〔clear_icon_cache〕→〔restart_explorer〕→ 返回日志行
+撤销   Ctrl+Z/按钮 → DialogKind::Undo → confirm_dialog → run_undo → 后台 ops::undo_last（undo::restore + clear_undo）
+       → reload() + refresh_undo_status
 
-预设   导出：dialog.save → invoke save_preset_file(path, json)
-       导入：dialog.open → invoke load_preset_file(path) → parsePreset 校验
-             → 写入界面配置（不写注册表，需用户再点「应用」）
+刷新   request_refresh（勾选重启则 DialogKind::Refresh → confirm → run_refresh）
+       → 后台 BusyGuard + ops::refresh_explorer（notify →〔清缓存〕→〔重启〕）
 
-预览   列表渲染 → useAppStore 收集去重后的 DefaultIcon 值 → invoke preview_icon(value, 16)
-       → 阻塞池：SHDefExtractIconW → GetIconInfo → GetDIBits → 面积平均缩放 → PNG 编码
-       → 返回 data URL（后端按「值 + 尺寸」缓存，前端按值去重）
-       → 任一步失败返回 null，行内显示虚线占位
+预览   apply_loaded/set_search/toggle_watched_only → request_previews：对可见行的 current_icon 去重
+       → 后台 ops::preview_icon(value, 32)（GDI → BGRA 缓存）
+       → 前台 ui::image::image_from_bgra → previews[value]（None 显示虚线占位）
+       → 行内 16px 显示；悬停图标 tooltip 用 32px 原图 + 标题 + 详情
 
-扫描   IconSettingsCard「自动检测」→ invoke scan_zed_installations
-       → 阻塞池：卸载注册表 → 常见目录 → scoop（shim/apps）→ PATH，去重排序
-       → 界面列出候选（通道 + 路径 + 来源），点选即采用；
-         只扫到一个时自动采用；bootstrap 探测失败时也会自动采用第一个候选
+扫描   settings「自动检测」→ app.scan_zed → 后台 ops::scan_zed_installations → installations；单结果自动采用
+       「手动选择」→ rfd FileDialog(.exe) → zed_path；日志 manualZed
 
-SVG    IconSettingsCard「SVG 转 ICO」→ SvgToIcoDialog
-       → dialog.open + invoke read_svg_file（限 .svg）→ 前端预览
-       → 勾选尺寸 → convert：SVG → Image → Canvas 光栅化 → PNG → packIco（ICONDIR + PNG 内嵌）
-       → dialog.save + invoke save_ico_file（限 .ico）
+预设   export_preset：后台 rfd save_file(.json) + ops::save_preset_file（presets::build/to_text）
+       import_preset：后台 rfd pick_file + ops::load_preset_file + presets::parse → 写 Config.mode/custom_dir/per_extension
+       （只改界面配置，不写注册表）
 
-关窗   用户点标题栏 × → invoke window_close → Window::close() → on_window_event(CloseRequested)
-       → BusyGuard 持有中？→ prevent_close + emit close-requested → ConfirmDialog(quit)
-       → 确定 → invoke confirm_quit → busy=false + window.destroy()
+SVG    ActionsCard「SVG 转 ICO」→ set_svg_ico_open(true) → 对话框
+       pick_svg：rfd(.svg) + ops::read_svg_file → ops::preview_svg(100) → svg_preview
+       convert_svg：后台 ops::convert_svg_to_ico（svg_ico::build_ico：rasterize_svg×N + pack_ico）
+       save_ico：rfd save(.ico) + ops::save_ico_file → toast icoSaved，关闭对话框
 
-窗口   标题栏拖拽区按下 → invoke start_window_drag（Windows 原生拖动）
-       双击标题栏 → invoke window_toggle_maximize
-       窗口 Resized → 后端 emit window-maximized → 标题栏按钮图标切换
-       边缘缩放 → 系统 ws_SIZEBOX（Tauri resizable + 无装饰时仍保留）
-       窗口 resize → 前端重新夹紧侧栏宽度与日志高度（lib/layout.ts）
+关窗   标题栏 × → state::window::hide_to_tray（后台线程 ShowWindowAsync SW_HIDE）
+       Alt+F4 / 任务栏关闭 → on_window_should_close → hide_to_tray + false（不关闭窗口）
+       托盘左键 / 菜单「显示主窗口」→ show_main（ShowWindowAsync SW_SHOW + activate_window）
+       托盘「退出」→ ops::is_busy() ? show_main : cx.quit()
+
+拖拽   竖向/横向 resizer：on_mouse_down（记录 DragState，双击复位）→ on_drag(ResizeGrab) + on_drag_move
+       → app.set_sidebar_width/set_log_height(persist=false)（状态更新重绘）
+       → on_mouse_up/out → app.persist()
+       窗口 resize → observe_window_bounds → app.clamp_panel_sizes（变更才写盘）
+
+快捷键 Root（key_context "Zwico", track_focus）on_action：
+       SelectAllVisible / UndoLast（打开撤销确认）/ ReloadList / Escape（对话框→SVG→菜单→下拉→清空选择）
+       / Confirm（对话框→下拉→应用选中）/ MenuUp/MenuDown / Minimize/Hide
+       TextInput（key_context "TextInput"）内：Backspace/Delete/Left/Right/Shift+方向/Home/End/Ctrl+A/V/C/X
 ```
 
 ---
 
 ## 4. 注册表键位图
 
-相对 `HKCU\Software\Classes`（拼接发生在 `registry.rs::full_path`），★ = 绕过 registry 直连 `CURRENT_USER` 的已批准例外。
+相对 `HKCU\Software\Classes`（拼接发生在 `logic/registry.rs::full_path`）；★ = 已批准的其他 HKCU 写入/读取例外。
 
 | 键 / 值 | 操作 | 位置 |
 |---|---|---|
 | `<扩展名>` 默认值 | 读（传统 ProgID） | `association.rs::effective_prog_id` |
-| ★ `…FileExts\<扩展名>\UserChoice` → `ProgId` | 读（实际生效关联，**禁写**） | `association.rs::effective_prog_id` |
+| ★ `Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\<ext>\UserChoice` → `ProgId` / `OpenWithProgids` | 读（实际生效关联，**禁写**） | `association.rs::read_user_choice` / `register.rs` |
 | `<ProgID>\shell\open\command` 默认值 | 读（归属规则 3） | `zed.rs::owns_prog_id` |
-| `<ProgID>` 键 | 判存在（写前校验，避免造孤儿键） | `icon.rs::set_icon` / `icon.rs::remove_icon` |
-| `<ProgID>\DefaultIcon` 键 | 建 / 判存在 / **递归删** | `registry.rs` / `icon.rs::remove_icon` |
-| `<ProgID>\DefaultIcon` 默认值 | 读 / 写（三种来源 + 逐项图标） | `association.rs::build_association`、`icon.rs::set_icon` |
-| `<ProgID>\DefaultIcon` 原值 | 读（写前快照，供撤销） | `lib.rs::capture_snapshot` |
-| `Classes` 子键列表 | 读（源 A 扩展名键、源 B 通道 ProgID，**只枚举一次**） | `association.rs::list_associations` |
-| ★ `…\Uninstall\<子键>` 的 DisplayName / InstallLocation | 读（安装路径探测） | `zed.rs::find_from_uninstall_registry` |
+| `<ProgID>` 键 | 判存在（写前校验，避免造孤儿键） | `icon.rs::set_icon` / `remove_icon` |
+| `<ProgID>\DefaultIcon` 键 | 建 / 判存在（`key_state` 一次打开）/ **递归删** | `registry.rs` / `icon.rs::remove_icon` |
+| `<ProgID>\DefaultIcon` 默认值 | 读 / 写（三种来源 + 逐项图标 + 迁移写入独立 `ZedG.<ext>`） | `association.rs::read_icon_snapshot`、`icon.rs::set_icon` |
+| `<ProgID>\DefaultIcon` 原值 | 读（写前快照，供撤销） | `undo.rs::capture` |
+| `Classes` 子键列表 | 读（源 A 扩展名键、源 B 通道 ProgID，**每次加载只枚举一次**） | `ops::bootstrap` / `ops::load` |
+| ★ `Software\Microsoft\Windows\CurrentVersion\Uninstall\<子键>` 的 DisplayName / InstallLocation | 读（安装路径探测） | `zed.rs::find_from_uninstall_registry` / `scan_from_uninstall` |
+| ★ `Software\RegisteredApplications` → `ZedG`；`Software\ZedG\Capabilities` | 读/写（应用注册，仅 ZedG） | `register.rs` |
+| ★ `Software\Microsoft\Windows\CurrentVersion\Run` 的 `Zwico` 值 | 读/写（开机自启动） | `autostart.rs` |
 
-文件系统侧（`refresh.rs`）：删 `%LOCALAPPDATA%\IconCache.db` 与 `…\Explorer\thumbcache_*.db`；起停 `explorer.exe`。
-应用数据侧（`lib.rs`）：`<app_data_dir>\undo.json`（撤销快照，一次性）。
+文件系统侧：`refresh.rs` 删 `%LOCALAPPDATA%\IconCache.db` 与 `…\Explorer\thumbcache_*.db`；起停 `explorer.exe`。
+应用数据侧：`%APPDATA%\dev.qoder.rsicon\{config.json, undo.json, generated-icons\}`。
 
 ---
 
 ## 5. 依赖
 
-**npm**：react / react-dom 19.3 · @tauri-apps/api 2 · plugin-dialog 2 · plugin-clipboard-manager 2.4 · vite 8 · typescript 7 · @tauri-apps/cli 2.12（dev）
-**cargo**：tauri 2.12 · tauri-plugin-dialog 2 · tauri-plugin-clipboard-manager 2 · serde / serde_json · anyhow 1 · windows-registry 0.2 · windows-result 0.2 · windows 0.58（Win32_UI_Shell / Foundation / System_Threading）；build-dep tauri-build 2
+**workspace crates**：gpui / gpui_platform（`sonorahq/gpui` fork `469cee3`，git 依赖）· anyhow 1 · serde 1 / serde_json 1 · futures 0.3 · unicode-segmentation 1 · raw-window-handle 0.6 · image 0.25（png）· resvg 0.49 · tray-icon 0.26 · rfd 0.15 · windows-registry 0.2 · windows-result 0.2 · windows 0.58（Shell / WindowsAndMessaging / Gdi / Foundation / Threading）· windows-sys 0.61（Foundation / Globalization / Security / SystemInformation / Threading / Time / UI_Shell / UI_WindowsAndMessaging）· winresource 0.1（build）
+
+**工具链**：rust-toolchain.toml 固定 `1.100.0`；`.cargo/config.toml` MSVC `+crt-static`。
 
 ---
 
-## 6. 已知不一致（改动前先确认意图）
+## 6. 已知不一致 / 限制（详见 DESIGN §5）
 
-1. **命名四处不一**：productName（zed-file-assoc-gui）、目录（RsIcon-tauri）、cargo 包（rsicon-tauri）、窗口标题。
-2. **exe 图标是占位**：换图后需 `pnpm tauri icon app-icon.png` 重生成 `src-tauri/icons/`。
-3. **五个逻辑模块已与旧仓库分叉**：不再是复制品关系，改一边不会再自动对应另一边（DESIGN D18）。
-4. `csp` 仍为 `null`（见 DESIGN §5 与 §6 待决 5）。
+1. 无安装包（只产单 exe，CI 直接上传到 Release）。
+2. 版本号唯一来源：根 `Cargo.toml` 的 `[workspace.package].version`。
+3. 工具提示贴指针显示（非元素居中）；自绘滚动条不响应拖拽；托盘菜单硬编码中文；标题栏无最大化按钮（窗口不支持最大化，双击标题栏不会最大化）。
+4. exe 图标为 `src/assets/windows/zwico.ico`（占位图来源 `app-icon.png`）。
+5. 旧版 `localStorage` 配置不迁移；首次启动为默认配置。

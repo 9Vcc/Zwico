@@ -1,30 +1,17 @@
-# ===== 依赖与构建产物 =====
-node_modules/
-dist/
-dist-ssr/
+# ===== Cargo / Rust 构建产物 =====
 target/
 
-# ===== 包管理器：统一使用 pnpm =====
-# 防止误用 npm / yarn 生成第二份锁文件
-package-lock.json
-yarn.lock
-pnpm-debug.log*
+# ===== 依赖与缓存（如临时使用 Node 脚本）=====
+node_modules/
 
 # ===== 日志与临时文件 =====
 *.log
 *.tmp
 *.bak
 *.local
-
-# ===== 前端 / TS 编译中间产物 =====
-*.tsbuildinfo
-vite.config.ts.timestamp-*
-
-# ===== Rust 备份文件 =====
 *.rs.bk
 
-# ===== 编辑器与 IDE =====
-# 保留 extensions.json（推荐扩展可共享），其余本地配置不入库
+# ===== 编辑器 / IDE =====
 .vscode/*
 !.vscode/extensions.json
 .idea/
@@ -40,12 +27,9 @@ Desktop.ini
 .env.*
 !.env.example
 
-# ===== 工具工作目录 =====
-# .workbuddy/ 存放本机 agent 的项目记忆与本地状态，不随仓库分发；
-# 项目级 skills 例外保留（团队共享）。
+# ===== 工具工作目录（不入库）=====
 .workbuddy/*
 !.workbuddy/skills/
 
-# 注：截图回归产物统一放在 target/ 下（已忽略），不要另建目录存放。
-
+# ===== 自定义图标样例目录（本机演示数据）=====
 icon/
